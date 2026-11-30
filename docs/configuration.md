@@ -49,7 +49,9 @@ A variable that is already set stays set. The file only fills variables that are
   },
   "logging": {
     "decision_log": null,
-    "activity": false
+    "activity": false,
+    "model_log": false,
+    "iface_log": false
   }
 }
 ```
@@ -107,6 +109,8 @@ The Obelisk index that backs the session-history layer.
 | --- | --- | --- |
 | `decision_log` | none | Path to a JSONL file. Each retrieval decision is appended there. |
 | `activity` | `false` | Whether the activity panel starts visible. `/vestigio-log on` and `off` write this key. |
+| `model_log` | `false` | Write one file per internal model invocation under `<store>.observability/context/model/`, with prompts, replies, tokens and duration. What item 3 and item 4 of the audit report split by agent. |
+| `iface_log` | `false` | Write one `iface.jsonl` line per daemon request, on top of the per-lifetime snapshot the daemon always writes. |
 
 ## Per-agent models
 
@@ -142,5 +146,7 @@ The environment form is `VESTIGIO_MODEL_<AGENT>_ID` and `VESTIGIO_MODEL_<AGENT>_
 | `VESTIGIO_OBELISK_CLI` | `history.obelisk_cli`. |
 | `VESTIGIO_DECISION_LOG` | `logging.decision_log`. |
 | `VESTIGIO_ACTIVITY` | `logging.activity`. Use `1` or `0`. |
+| `VESTIGIO_MODEL_LOG` | `logging.model_log`. Use `1` or `0`. |
+| `VESTIGIO_IFACE_LOG` | `logging.iface_log`. Use `1` or `0`. |
 
 The extension reads the file once, at load time, which is when pi starts. Restart pi after you edit it. The daemon reads the file when it starts, so run `vestigio stop` before you change a setting the daemon uses.

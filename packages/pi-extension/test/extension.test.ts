@@ -190,6 +190,30 @@ describe("vestigio extension", () => {
 		expect(JSON.parse(readFileSync(configPath, "utf8")).logging).toEqual({ activity: false });
 	});
 
+	it("puts the config file's observation switches into the environment", () => {
+		const dir = mkdtempSync(join(tmpdir(), "vestigio-ext-logging-"));
+		cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+		trackDaemon(dir);
+		const configPath = join(dir, "config.json");
+		writeFileSync(
+			configPath,
+			JSON.stringify({ version: 1, store: join(dir, "store.sqlite"), logging: { model_log: true, iface_log: true } }),
+		);
+		cleanups.push(pinEnv("VESTIGIO_CONFIG", configPath));
+		const previous = { log: process.env.VESTIGIO_MODEL_LOG, iface: process.env.VESTIGIO_IFACE_LOG };
+		delete process.env.VESTIGIO_MODEL_LOG;
+		delete process.env.VESTIGIO_IFACE_LOG;
+		cleanups.push(() => {
+			if (previous.log === undefined) delete process.env.VESTIGIO_MODEL_LOG;
+			else process.env.VESTIGIO_MODEL_LOG = previous.log;
+			if (previous.iface === undefined) delete process.env.VESTIGIO_IFACE_LOG;
+			else process.env.VESTIGIO_IFACE_LOG = previous.iface;
+		});
+		vestigio(stubPi().pi as never);
+		expect(process.env.VESTIGIO_MODEL_LOG).toBe("1");
+		expect(process.env.VESTIGIO_IFACE_LOG).toBe("1");
+	});
+
 	it("keeps a toggle for the session when no config file exists", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "vestigio-ext-"));
 		cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
