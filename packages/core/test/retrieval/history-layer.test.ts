@@ -63,7 +63,12 @@ describe("history layer: reached only on an explicit ask", () => {
     expect(history?.emitted).toBe(2);
     expect(history?.evidence).toBe("resolved");
     expect(history?.read).toBe(false);
-    expect(fake.calls.last_search).toEqual({ text: "端口", project_path: PROJECT_A, limit: 3 });
+    expect(fake.calls.last_search).toEqual({
+      text: "端口",
+      project_path: PROJECT_A,
+      project_paths: [PROJECT_A],
+      limit: 3,
+    });
 
     const [first, second] = outcome.history;
     expect(first?.truncated).toBe(true);
@@ -423,9 +428,39 @@ describe("history layer: the repository root scopes, the session path queries", 
     expect(fake.calls.last_search).toEqual({
       text: "端口",
       project_path: "/worktrees/projA-wt",
+      project_paths: ["/worktrees/projA-wt", PROJECT_A],
       limit: 3,
     });
     expect(outcome.layers.find((layer) => layer.layer === "active")?.status).toBe("matched");
     expect(outcome.history[0]?.source_ref.project_id).toBe(PROJECT_A);
+  });
+});
+
+describe("history layer: a repository's worktrees are one read scope", () => {
+  it("accepts a hit from any directory in the set and drops a stranger", async () => {
+    const store = newStore();
+    const repo = "/tmp/repo";
+    const worktree = "/tmp/repo-wt-feature";
+    const fake = makeHistoryPort({
+      hits: [
+        hit("repo root hit", "h-root", repo),
+        hit("worktree hit", "h-wt", worktree),
+        hit("another project", "h-stranger", PROJECT_B),
+      ],
+    });
+
+    const outcome = await layeredSearch({
+      store,
+      query: "端口",
+      scope: { kind: "project", project_id: repo, history_paths: [worktree] },
+      include_history: true,
+      history: fake.port,
+    });
+
+    expect(outcome.history.map((entry) => entry.source_ref.message_id)).toEqual(["h-root", "h-wt"]);
+    const history = outcome.layers.find((layer) => layer.layer === "history");
+    expect(history?.candidates).toBe(3);
+    expect(history?.emitted).toBe(2);
+    expect(fake.calls.last_search?.project_paths).toEqual([worktree, repo]);
   });
 });

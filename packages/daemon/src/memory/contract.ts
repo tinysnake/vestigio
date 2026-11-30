@@ -431,6 +431,30 @@ export function optionalBoolean(input: Record<string, unknown>, field: string): 
   return value;
 }
 
+/**
+ * A bounded list of absolute directory paths. Absent and null both mean "not
+ * given"; anything else must be an array whose entries are absolute paths.
+ */
+export function optionalAbsolutePaths(
+  input: Record<string, unknown>,
+  field: string,
+  max: number,
+): string[] | undefined {
+  const value = input[field];
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > max) {
+    fail("invalid_field", `${field} must be an array of at most ${max} paths`);
+  }
+  const paths: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string" || entry.length === 0 || entry.length > 4096 || !entry.startsWith("/")) {
+      fail("invalid_field", `${field} entries must be absolute paths`);
+    }
+    if (!paths.includes(entry)) paths.push(entry);
+  }
+  return paths;
+}
+
 export function optionalInteger(input: Record<string, unknown>, field: string, min = 0, max = Number.MAX_SAFE_INTEGER): number | undefined {
   const value = input[field];
   if (value === undefined || value === null) return undefined;

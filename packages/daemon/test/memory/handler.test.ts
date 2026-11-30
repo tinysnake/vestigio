@@ -322,7 +322,7 @@ test("a search prints the raw-history snippets it already fetched", async () => 
 });
 
 test("a search asks the index for the session path and scopes cards by the project id", async () => {
-	let requested: { text: string; project_path: string; limit: number } | null = null;
+	let requested: { text: string; project_path: string; project_paths?: readonly string[] | undefined; limit: number } | null = null;
 	const history: HistoryPort = {
 		async probe() {
 			return { available: true, reason: null };
@@ -365,7 +365,58 @@ test("a search asks the index for the session path and scopes cards by the proje
 		// scope stays the repository root. A hit sourced at the root still passes.
 		expect(result.text).toContain("worktree 里的部署端口是 8080");
 	}, { history });
-	expect(requested).toEqual({ text: "部署 端口", project_path: "/worktrees/vestigio-wt", limit: 3 });
+	expect(requested).toEqual({
+		text: "部署 端口",
+		project_path: "/worktrees/vestigio-wt",
+		project_paths: ["/worktrees/vestigio-wt", PROJECT],
+		limit: 3,
+	});
+});
+
+test("a search reads the worktree set the extension sent, session directory first", async () => {
+	let requested: { project_path: string; project_paths?: readonly string[] | undefined } | null = null;
+	const history: HistoryPort = {
+		async probe() {
+			return { available: true, reason: null };
+		},
+		async search(input) {
+			requested = input;
+			return { ok: true, value: { hits: [], evidence: "resolved", elapsed_ms: 1 } };
+		},
+		async readByAnchor() {
+			return { ok: false, status: "failed", reason: "not used by search" };
+		},
+	};
+	await harness(async (_store, handler) => {
+		await call(handler, "search", {
+			op: "memory.search",
+			project_id: PROJECT,
+			project_path: "/repo-wt-feature",
+			history_paths: ["/repo-wt-feature", "/repo", "/repo"],
+			query: "部署 端口",
+			include_history: true,
+		});
+	}, { history });
+	// The caller's own directory leads, the set is deduped, and the repository
+	// root stays in scope because a card's project id is the root.
+	expect(requested).toMatchObject({
+		project_path: "/repo-wt-feature",
+		project_paths: ["/repo-wt-feature", "/repo", PROJECT],
+	});
+});
+
+test("a search rejects a history path set that is not absolute", async () => {
+	await harness(async (_store, handler) => {
+		await expect(
+			call(handler, "search", {
+				op: "memory.search",
+				project_id: PROJECT,
+				history_paths: ["repo"],
+				query: "部署",
+				include_history: true,
+			}),
+		).rejects.toThrow(/absolute paths/);
+	});
 });
 
 test("a resolve that matched no card does not defer an empty usage write", async () => {

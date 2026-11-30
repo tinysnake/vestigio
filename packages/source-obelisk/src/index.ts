@@ -21,7 +21,7 @@
 
 export { ObeliskSource } from "./source.js";
 export type { ObeliskSourceOptions } from "./source.js";
-export { createObeliskHistoryPort, obeliskIndexPath } from "./history-port.js";
+export { createObeliskHistoryPort, mergeByRank, obeliskIndexPath } from "./history-port.js";
 export type { ObeliskHistoryOptions } from "./history-port.js";
 
 export type { ObeliskCapabilities } from "./pinned.js";

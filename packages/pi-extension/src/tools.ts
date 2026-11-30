@@ -53,7 +53,7 @@ export function registerMemoryTools(pi: ExtensionAPI, state: VestigioState): voi
 				store,
 				query: params.query,
 				scope: withProjectAliases(
-					{ kind: "project", project_id: projectId, history_path: state.historyPath(ctx.cwd) },
+					{ kind: "project", project_id: projectId, history_paths: state.historyPaths(ctx.cwd) },
 					store.listProjectIds(),
 				),
 				limit: params.limit,
@@ -150,7 +150,7 @@ export function registerMemoryTools(pi: ExtensionAPI, state: VestigioState): voi
 			const history = wantHistory ? await state.historyPort() : null;
 			const usedBefore = state.resolveCountUsed();
 			const scope = withProjectAliases(
-				{ kind: "project", project_id: projectId, history_path: state.historyPath(ctx.cwd) },
+				{ kind: "project", project_id: projectId, history_paths: state.historyPaths(ctx.cwd) },
 				store.listProjectIds(),
 			);
 			const runResolve = () =>

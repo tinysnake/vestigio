@@ -12,7 +12,7 @@ import type { HistoryPort } from "@vestigio/core/retrieval";
 import type { ModelPort, ResolveContinuation } from "@vestigio/core/resolver";
 import { openStore } from "@vestigio/core/storage";
 import type { MemoryStore } from "@vestigio/core/storage";
-import { resolveProjectId } from "@vestigio/core/project";
+import { resolveProjectId, worktreeHistoryPaths } from "@vestigio/core/project";
 import type { InjectionLedgerDelta } from "@vestigio/core/hotspots";
 import { InjectionLedger } from "@vestigio/core/hotspots";
 import type { VestigioConfig } from "./config.js";
@@ -139,10 +139,16 @@ export class VestigioState {
 	}
 
 	/**
-	 * The directory the history source indexed this session under. Memories scope
-	 * by the repository root, but the history index records the directory a
-	 * session actually ran in, and an explicit project id names that directory.
+	 * The directories the history source may have indexed this session under.
+	 * Memories scope by the repository root, but the history index records the
+	 * directory a session ran in, and one repository spreads over its worktrees.
 	 */
+	historyPaths(cwd: string): string[] {
+		const path = this.config.project_id ?? cwd;
+		return worktreeHistoryPaths(this.projectId(cwd), path);
+	}
+
+	/** The directory the history source indexed this session under. */
 	historyPath(cwd: string): string {
 		return this.config.project_id ?? cwd;
 	}

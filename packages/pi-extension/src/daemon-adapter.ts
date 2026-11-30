@@ -4,7 +4,7 @@ import type { TSchema, Static } from "typebox";
 import type { Kind } from "@vestigio/client";
 import { saveActivity } from "@vestigio/config";
 import { splitMemoryUri } from "@vestigio/core";
-import { resolveProjectId } from "@vestigio/core/project";
+import { resolveProjectId, worktreeHistoryPaths } from "@vestigio/core/project";
 import { requestTitle } from "@vestigio/core/requests";
 import type { TurnOutcome } from "@vestigio/core/storage";
 import { ActivityPanel, clip, formatInjection, formatJobEvent, formatNotInjected, formatToolEvent, line } from "./activity.js";
@@ -25,12 +25,17 @@ type Context = ReturnType<typeof capture>;
 function capture(ctx: ExtensionContext, config: VestigioConfig) {
 	const session = ctx.sessionManager;
 	const entries = session.getBranch();
+	const cwd = config.project_id ?? ctx.cwd;
+	const project_id = resolveProjectId(cwd);
 	return {
 		entries,
 		session_id: sessionOf(ctx).sessionId,
 		session_file: session.getSessionFile() ?? null,
-		project_id: resolveProjectId(config.project_id ?? ctx.cwd),
-		project_path: config.project_id ?? ctx.cwd,
+		project_id,
+		project_path: cwd,
+		// A repository's sessions scatter over its worktrees, and the history
+		// index records the directory each one ran in, not the root.
+		history_paths: worktreeHistoryPaths(project_id, cwd),
 		branch_ref: entries[0]?.id ?? "root",
 		leaf: entries.at(-1)?.id ?? "root",
 	};
@@ -207,6 +212,7 @@ export function connectPi(pi: ExtensionAPI, config: VestigioConfig, storePath: s
 				const inputId = currentInput?.id;
 				const result = await daemon.run(ctx, kind, `tool:${toolCallId}`, {
 					project_id: context.project_id, project_path: context.project_path,
+					history_paths: context.history_paths,
 					session_id: context.session_id, input_id: inputId, ...payload,
 				}, signal) as Result;
 				const uri = typeof payload.uri === "string" ? splitMemoryUri(payload.uri) : null;

@@ -36,6 +36,7 @@ import {
 } from "../contracts/index.js";
 import type { HistoryReadBudget } from "./types.js";
 import type { MemoryStore, SearchHit } from "../storage/store.js";
+import { scopeHistoryPaths } from "../project/identity.js";
 import { findConflictingMemoryIds } from "./conflict.js";
 import { retrievalError } from "./errors.js";
 import { boundExcerpt } from "./excerpt.js";
@@ -280,8 +281,10 @@ async function runHistoryLayer(input: {
   }
   const projectPath = input.scope.project_id;
   // A worktree session scopes its memories by the repository root, while the
-  // history index records the directory the session actually ran in.
-  const historyPath = input.scope.history_path ?? projectPath;
+  // history index records the directory the session actually ran in. One
+  // repository spreads over its checkout and every worktree Git tracks, so the
+  // accepted set is a list, not a single directory.
+  const historyPaths = scopeHistoryPaths(input.scope);
 
   try {
     const probe = await input.port.probe();
@@ -311,7 +314,7 @@ async function runHistoryLayer(input: {
     evidence_complete: boolean;
     project_resolved: boolean;
   }): "added" | "duplicate" | "capped" | "foreign" => {
-    if (entry.source_ref.project_id !== projectPath) {
+    if (!historyPaths.includes(entry.source_ref.project_id)) {
       missing.push(`history:project_mismatch:${entry.source_ref.message_id}`);
       return "foreign";
     }
@@ -344,7 +347,8 @@ async function runHistoryLayer(input: {
   try {
     const found = await input.port.search({
       text: input.query,
-      project_path: historyPath,
+      project_path: historyPaths[0] ?? projectPath,
+      project_paths: historyPaths,
       limit: input.limit,
     });
     if (!found.ok) {
