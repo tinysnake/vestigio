@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { HistoryHit, HistoryMessage, HistoryPort, HistoryResult } from "@vestigio/core/retrieval";
+import { MAX_HISTORY_PATHS } from "@vestigio/core/project";
 import { isObeliskError, isUnavailable } from "./errors.js";
 import { INDEX_RELATIVE_PATH } from "./pinned.js";
 import { ObeliskSource, type ObeliskSourceOptions } from "./source.js";
@@ -48,6 +49,28 @@ function toHistoryHit(hit: SearchHit): HistoryHit {
   };
 }
 
+/**
+ * Merge per-directory results by rank, not by directory: a directory that
+ * matched everything must not push another directory's best hit out of the
+ * excerpt budget. Duplicates (same message, same content) collapse to the first.
+ */
+export function mergeByRank(results: readonly (readonly SearchHit[])[]): SearchHit[] {
+  const seen = new Set<string>();
+  const merged: SearchHit[] = [];
+  const longest = Math.max(0, ...results.map((hits) => hits.length));
+  for (let rank = 0; rank < longest; rank += 1) {
+    for (const hits of results) {
+      const hit = hits[rank];
+      if (hit === undefined) continue;
+      const key = `${hit.source_ref.message_id}|${hit.source_ref.content_hash}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(hit);
+    }
+  }
+  return merged;
+}
+
 function toHistoryMessage(message: ReadMessage): HistoryMessage {
   return { source_ref: message.source_ref, text: message.text, role: message.role };
 }
@@ -75,23 +98,63 @@ export function createObeliskHistoryPort(options: ObeliskHistoryOptions): Histor
     },
 
     async search(input) {
-      try {
-        const found = await source.search({
-          text: input.text,
-          project_path: input.project_path,
-          limit: input.limit,
-        });
-        return {
-          ok: true,
-          value: {
-            hits: found.hits.map(toHistoryHit),
-            evidence: found.evidence,
-            elapsed_ms: found.timing.total_ms,
-          },
-        };
-      } catch (error) {
-        return failureOf(error);
+      const paths = (input.project_paths ?? [input.project_path]).slice(0, MAX_HISTORY_PATHS);
+      if (paths.length <= 1) {
+        try {
+          const found = await source.search({
+            text: input.text,
+            project_path: paths[0] ?? input.project_path,
+            limit: input.limit,
+          });
+          return {
+            ok: true,
+            value: {
+              hits: found.hits.map(toHistoryHit),
+              evidence: found.evidence,
+              elapsed_ms: found.timing.total_ms,
+            },
+          };
+        } catch (error) {
+          return failureOf(error);
+        }
       }
+      // Read the directories in order, never at the same time: Obelisk's index
+      // has a single writer, so concurrent searches each attempt the refresh and
+      // serialize on its lock. On a large index that means minutes, not
+      // milliseconds (measured on a 5.9 GB index: four concurrent searches
+      // outlived a 180 s timeout, while a warm sequential read costs ~134 ms).
+      const answered: (readonly SearchHit[])[] = [];
+      const failures: unknown[] = [];
+      let every_path_resolved = true;
+      let slowest_ms = 0;
+      for (const project_path of paths) {
+        try {
+          const found = await source.search({ text: input.text, project_path, limit: input.limit });
+          answered.push(found.hits);
+          if (found.evidence !== "resolved") every_path_resolved = false;
+          slowest_ms = Math.max(slowest_ms, found.timing.total_ms);
+        } catch (error) {
+          failures.push(error);
+          every_path_resolved = false;
+        }
+      }
+      if (answered.length === 0) {
+        return failureOf(failures[0] ?? new Error("no history path answered"));
+      }
+      const hits = mergeByRank(answered);
+      // A search that could not cover every directory must not report "no
+      // matches": that is the incomplete-scope answer the callers measure.
+      if (hits.length === 0 && failures.length > 0) {
+        return failureOf(failures[0]);
+      }
+      return {
+        ok: true,
+        value: {
+          hits: hits.map(toHistoryHit),
+          evidence: every_path_resolved ? "resolved" : "ids_only",
+          elapsed_ms: slowest_ms,
+        },
+      };
     },
 
     /**

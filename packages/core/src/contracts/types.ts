@@ -33,6 +33,13 @@ export type Scope =
        * Never persisted.
        */
       history_path?: string;
+      /**
+       * Read-side set of directories the history source may hold this
+       * repository's sessions under: the checkout, the repository root and the
+       * worktrees Git still tracks. Supersedes `history_path` as the accepted
+       * set when present. Never persisted.
+       */
+      history_paths?: readonly string[];
     }
   | { kind: "global" };
 

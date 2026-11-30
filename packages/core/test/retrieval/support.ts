@@ -119,7 +119,7 @@ export type FakeHistory = {
     probe: number;
     search: number;
     readByAnchor: number;
-    last_search: { text: string; project_path: string; limit: number } | null;
+    last_search: { text: string; project_path: string; project_paths?: readonly string[] | undefined; limit: number } | null;
     last_read: {
       anchor: string;
       before: number;

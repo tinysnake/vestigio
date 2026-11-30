@@ -336,12 +336,81 @@ export function projectAliases(projectId: string, known: readonly string[], git:
 }
 
 /**
+ * The directories Git reports as worktrees of the repository at `dir`, the
+ * primary checkout first. A linked worktree records its own `project_path` in
+ * the history index, so a search scoped to the primary checkout alone cannot
+ * see its sessions. Empty outside a repository or when Git cannot answer.
+ */
+export function repositoryWorktrees(
+	dir: string,
+	git: (dir: string, args: readonly string[]) => string | null = runGit,
+): string[] {
+	const output = git(dir, ["worktree", "list", "--porcelain"]);
+	if (output === null) return [];
+	const paths: string[] = [];
+	for (const line of output.split("\n")) {
+		if (!line.startsWith("worktree ")) continue;
+		const path = line.slice("worktree ".length).trim();
+		if (path !== "" && !paths.includes(path)) paths.push(path);
+	}
+	return paths;
+}
+
+/**
+ * How many directories one history search may cover. Each one costs a separate
+ * index read (~134 ms warm, measured), and they run in sequence because the
+ * index has a single writer, so this is what keeps an explicit history ask
+ * inside a couple of seconds.
+ */
+export const MAX_HISTORY_PATHS = 12;
+
+/**
+ * The history scope for a session running in `cwd` of the repository `projectId`:
+ * the directory it runs in, the repository root, and the worktrees Git still
+ * tracks, bounded and deduplicated. Sessions of a deleted worktree stay out of
+ * reach — their path no longer exists to be listed.
+ */
+export function worktreeHistoryPaths(
+	projectId: string,
+	cwd: string,
+	git: (dir: string, args: readonly string[]) => string | null = runGit,
+): string[] {
+	const paths: string[] = [];
+	for (const path of [cwd, projectId, ...repositoryWorktrees(projectId, git)]) {
+		if (!isAbsolute(path) || paths.includes(path)) continue;
+		paths.push(path);
+	}
+	return paths.slice(0, MAX_HISTORY_PATHS);
+}
+
+/**
  * The project ids a scope reads over: the canonical id plus its read-only
  * aliases. A global scope reads over no project ids.
  */
 export function scopeProjectIds(scope: Scope): readonly string[] {
 	if (scope.kind === "global") return [];
 	return [...new Set([scope.project_id, ...(scope.project_ids ?? [])])];
+}
+
+/**
+ * The directories the history index may hold this repository's sessions under,
+ * in preference order: the explicit worktree set, the session directory, the
+ * repository root, then the ids that used to name the same repository. The root
+ * stays in the set even when a worktree set is given, because sessions run from
+ * the primary checkout are common.
+ */
+export function scopeHistoryPaths(scope: Scope): string[] {
+	if (scope.kind === "global") return [];
+	const paths: string[] = [];
+	for (const path of [
+		...(scope.history_paths ?? []),
+		...(scope.history_path === undefined ? [] : [scope.history_path]),
+		scope.project_id,
+		...(scope.project_ids ?? []),
+	]) {
+		if (!paths.includes(path)) paths.push(path);
+	}
+	return paths;
 }
 
 /**
@@ -355,6 +424,7 @@ export function withProjectAliases(scope: Scope, known: readonly string[], git: 
 		kind: "project",
 		project_id: scope.project_id,
 		...(scope.history_path === undefined ? {} : { history_path: scope.history_path }),
+		...(scope.history_paths === undefined ? {} : { history_paths: scope.history_paths }),
 		project_ids: projectAliases(scope.project_id, known, git),
 	};
 }

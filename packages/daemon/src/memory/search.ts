@@ -12,6 +12,7 @@ import { layeredSearch, readMemoryResult, type LayeredSearchInput } from "@vesti
 import { withProjectAliases } from "@vestigio/core/project";
 import { resolveMemory, searchWithRecovery } from "@vestigio/core/resolver";
 import {
+  optionalAbsolutePaths,
   optionalBoolean,
   optionalInteger,
   optionalString,
@@ -64,12 +65,15 @@ function invalid(message: string): never {
 }
 
 /**
- * The directory the history index recorded for this session. A worktree session
- * scopes memories by the repository root, but the index records the directory
- * the session ran in, so only the history query uses this value.
+ * The directories the history index recorded for this session. A worktree
+ * session scopes memories by the repository root, but the index records the
+ * directory the session ran in, and a repository spreads over its worktrees, so
+ * the caller may name a set. The directory it ran in comes first.
  */
-function historyPath(input: Record<string, unknown>, project_id: string): string {
-  return optionalString(input, "project_path", 4096) ?? project_id;
+function historyPaths(input: Record<string, unknown>, project_id: string): string[] {
+  const single = optionalString(input, "project_path", 4096) ?? project_id;
+  const sent = optionalAbsolutePaths(input, "history_paths", 8) ?? [];
+  return sent.includes(single) ? sent : [single, ...sent];
 }
 
 async function search(input: MemoryJobInput, ctx: OpContext): Promise<OpOutcome> {
@@ -85,7 +89,7 @@ async function search(input: MemoryJobInput, ctx: OpContext): Promise<OpOutcome>
     store: ctx.runtime.store,
     query,
     scope: withProjectAliases(
-      { kind: "project", project_id, history_path: historyPath(input, project_id) },
+      { kind: "project", project_id, history_paths: historyPaths(input, project_id) },
       ctx.runtime.store.listProjectIds(),
     ),
     include_history: history !== null,
@@ -217,7 +221,7 @@ async function resolve(input: MemoryJobInput, ctx: OpContext): Promise<OpOutcome
     store: ctx.runtime.store,
     question,
     scope: withProjectAliases(
-      { kind: "project", project_id, history_path: historyPath(input, project_id) },
+      { kind: "project", project_id, history_paths: historyPaths(input, project_id) },
       ctx.runtime.store.listProjectIds(),
     ),
     model,

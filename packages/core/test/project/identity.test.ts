@@ -6,13 +6,17 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parseMemory } from "../../src/contracts/index.js";
 import type { GitRunner } from "../../src/project/identity.js";
 import {
+  MAX_HISTORY_PATHS,
   ProjectSettingsError,
   describeProjectIdentity,
   gitRepositoryRoot,
   projectAliases,
+  repositoryWorktrees,
   resolveProjectId,
+  scopeHistoryPaths,
   scopeProjectIds,
   withProjectAliases,
+  worktreeHistoryPaths,
 } from "../../src/project/identity.js";
 import { bodyWith, openTempStore, storedMemory } from "../storage/support.js";
 
@@ -522,5 +526,78 @@ describe("real repositories", () => {
       repository_root: null,
       source: "path",
     });
+  });
+});
+
+function porcelain(paths: readonly string[]): string {
+  return paths.map((path) => `worktree ${path}\nHEAD 0123456\nbranch refs/heads/main\n\n`).join("");
+}
+
+function worktreeGit(paths: readonly string[]): GitRunner {
+  return (_dir, args) => (args[0] === "worktree" ? porcelain(paths) : null);
+}
+
+describe("repositoryWorktrees", () => {
+  it("reads every worktree Git lists, primary checkout first", () => {
+    expect(repositoryWorktrees("/repo", worktreeGit(["/repo", "/repo-wt-a", "/repo-wt-b"]))).toEqual([
+      "/repo",
+      "/repo-wt-a",
+      "/repo-wt-b",
+    ]);
+  });
+
+  it("is empty when git cannot answer", () => {
+    expect(repositoryWorktrees("/repo", () => null)).toEqual([]);
+    expect(repositoryWorktrees("/repo", () => "not porcelain")).toEqual([]);
+  });
+});
+
+describe("worktreeHistoryPaths", () => {
+  it("puts the session directory first, then the root and the tracked worktrees", () => {
+    expect(worktreeHistoryPaths("/repo", "/repo-wt-b", worktreeGit(["/repo", "/repo-wt-a", "/repo-wt-b"]))).toEqual([
+      "/repo-wt-b",
+      "/repo",
+      "/repo-wt-a",
+    ]);
+  });
+
+  it("falls back to the two directories without git", () => {
+    expect(worktreeHistoryPaths("/repo", "/repo", () => null)).toEqual(["/repo"]);
+    expect(worktreeHistoryPaths("/repo", "/repo/sub", () => null)).toEqual(["/repo/sub", "/repo"]);
+  });
+
+  it("bounds the set so one search cannot start an unbounded number of index reads", () => {
+    const many = Array.from({ length: 20 }, (_, index) => `/repo-wt-${index}`);
+    const paths = worktreeHistoryPaths("/repo", "/cwd", worktreeGit(["/repo", ...many]));
+    expect(paths).toHaveLength(MAX_HISTORY_PATHS);
+    expect(paths[0]).toBe("/cwd");
+  });
+
+  it("keeps only absolute, distinct paths", () => {
+    const paths = worktreeHistoryPaths("/repo", "relative", worktreeGit(["/repo", "relative", "/repo", "/wt"]));
+    expect(paths).toEqual(["/repo", "/wt"]);
+  });
+});
+
+describe("scopeHistoryPaths", () => {
+  it("keeps the explicit worktree set first, then the root and its aliases", () => {
+    expect(
+      scopeHistoryPaths({ kind: "project", project_id: "/repo", history_paths: ["/wt"], project_ids: ["/old"] }),
+    ).toEqual(["/wt", "/repo", "/old"]);
+  });
+
+  it("falls back to the single history path, then the root", () => {
+    expect(scopeHistoryPaths({ kind: "project", project_id: "/repo", history_path: "/wt" })).toEqual(["/wt", "/repo"]);
+    expect(scopeHistoryPaths({ kind: "project", project_id: "/repo" })).toEqual(["/repo"]);
+  });
+
+  it("names no directory for a global scope", () => {
+    expect(scopeHistoryPaths({ kind: "global" })).toEqual([]);
+  });
+
+  it("carries the worktree set through alias widening", () => {
+    expect(
+      withProjectAliases({ kind: "project", project_id: "/repo", history_paths: ["/wt"] }, ["/repo"]),
+    ).toMatchObject({ history_paths: ["/wt"] });
   });
 });

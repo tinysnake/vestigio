@@ -146,11 +146,19 @@ export function parseScope(value: unknown, path = "$"): Scope {
   const rawHistoryPath = record["history_path"];
   const history_path =
     rawHistoryPath === undefined ? undefined : readNonEmptyString(rawHistoryPath, `${path}.history_path`);
+  const rawHistoryPaths = record["history_paths"];
+  const history_paths =
+    rawHistoryPaths === undefined
+      ? undefined
+      : readArray(rawHistoryPaths, `${path}.history_paths`).map((entry, index) =>
+          readNonEmptyString(entry, `${path}.history_paths[${index}]`),
+        );
   return {
     kind: "project",
     project_id,
     ...(project_ids === undefined ? {} : { project_ids }),
     ...(history_path === undefined ? {} : { history_path }),
+    ...(history_paths === undefined ? {} : { history_paths }),
   };
 }
 

@@ -78,6 +78,13 @@ export type HistoryPort = {
   search(input: {
     text: string;
     project_path: string;
+    /**
+     * Every directory this repository's sessions may have run in: the checkout,
+     * the repository root and the worktrees Git still tracks. A source that can
+     * query them in one pass should; one that cannot answers per path and the
+     * port merges. Absent means just `project_path`.
+     */
+    project_paths?: readonly string[] | undefined;
     limit: number;
   }): Promise<HistoryResult<HistorySearchOutput>>;
   /**

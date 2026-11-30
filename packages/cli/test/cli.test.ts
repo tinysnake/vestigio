@@ -225,7 +225,12 @@ describe("cli search", () => {
     expect(widened.code).toBe(0);
     const outcome = parseJson<LayeredSearchOutcome>(widened.out);
     expect(widened.fake.calls.search).toBe(1);
-    expect(widened.fake.calls.last_search).toEqual({ text: "端口", project_path: PROJECT_A, limit: 3 });
+    expect(widened.fake.calls.last_search).toEqual({
+      text: "端口",
+      project_path: PROJECT_A,
+      project_paths: [PROJECT_A],
+      limit: 3,
+    });
     const history = outcome.layers.find((layer) => layer.layer === "history");
     expect(history?.status).toBe("matched");
     expect(history?.evidence).toBe("ids_only");
