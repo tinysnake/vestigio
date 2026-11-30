@@ -217,6 +217,44 @@ function countOf(row: Row | undefined): number {
   return row === undefined ? 0 : num(row, "n");
 }
 
+/** The filter a search read applies to `search_events`, optionally under a join alias. */
+function searchEventWhere(
+  filter: SearchEventFilter,
+  alias = "",
+): { sql: string; parameters: SQLOutputValue[] } {
+  const prefix = alias === "" ? "" : `${alias}.`;
+  const clauses: string[] = [];
+  const parameters: SQLOutputValue[] = [];
+  if (filter.project_id !== undefined) {
+    clauses.push(`${prefix}project_id = ?`);
+    parameters.push(filter.project_id);
+  }
+  if (filter.since !== undefined) {
+    clauses.push(`${prefix}at >= ?`);
+    parameters.push(filter.since);
+  }
+  if (filter.tool !== undefined) {
+    clauses.push(`${prefix}tool = ?`);
+    parameters.push(filter.tool);
+  }
+  return { sql: clauses.length === 0 ? "" : ` WHERE ${clauses.join(" AND ")}`, parameters };
+}
+
+/**
+ * The card ids a row carries. A malformed array is read as empty: a search row
+ * is telemetry, and one unreadable row must not fail the read matcher.
+ */
+function readCardIds(row: Row): string[] {
+  const raw = row["card_ids"];
+  if (typeof raw !== "string") return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * What a project-scope move changed. Returned instead of a boolean so a caller
  * can report the move and tell "nothing matched" from "already done".
@@ -282,6 +320,68 @@ export type TurnOutcomeCount = {
   count: number;
 };
 
+/** Which tool produced one search row. */
+export type SearchTool = "search" | "resolve";
+
+/**
+ * One `memory_search` or `memory_resolve` call, including the calls that found
+ * nothing. `event_id` is the session id plus the tool-call id, so replaying one
+ * call rewrites its row instead of appending a second one.
+ *
+ * `card_ids` is the JSON array of memory ids the call put in front of the
+ * agent; a later `memory_read` of one of them lands in `search_reads`, which is
+ * how the read-through rate is computed. `origin` marks the rows rebuilt from
+ * transcript history, whose layer and byte fields are unknown.
+ */
+export type SearchEvent = {
+  event_id: string;
+  project_id: string;
+  session_id: string;
+  input_id: string;
+  tool: SearchTool;
+  query: string;
+  status: string;
+  cards: number;
+  card_ids: readonly string[];
+  active_candidates: number;
+  active_emitted: number;
+  archived_candidates: number;
+  archived_emitted: number;
+  history_candidates: number;
+  history_emitted: number;
+  bytes: number | null;
+  elapsed_ms: number | null;
+  model_calls: number;
+  origin: "live" | "backfill";
+  at: string;
+};
+
+/** Which rows a `search_events` read counts; every set field is an AND. */
+export type SearchEventFilter = {
+  project_id?: string;
+  since?: string;
+  tool?: SearchTool;
+};
+
+/** One tool's share of the counts, so the rates can be read apart from the total. */
+export type SearchToolTotals = {
+  tool: SearchTool;
+  calls: number;
+  non_empty: number;
+};
+
+/** The counts the search report divides; rates live in the observability reader. */
+export type SearchEventTotals = {
+  calls: number;
+  non_empty: number;
+  cards: number;
+  read_cards: number;
+  model_calls: number;
+  bytes: number;
+  elapsed_ms: number;
+  by_tool: SearchToolTotals[];
+};
+
 /**
  * One SQLite file, its migrations, and every read/write path over them. No
  * caller writes SQL: all access goes through these methods, which keep the row
@@ -310,6 +410,42 @@ ON CONFLICT(turn_key) DO UPDATE SET
   handler_ms = excluded.handler_ms,
   elapsed_ms = excluded.elapsed_ms`;
 
+const SEARCH_EVENT_UPSERT_SQL = `INSERT INTO search_events
+  (event_id, project_id, session_id, input_id, tool, query, status, cards, card_ids,
+   active_candidates, active_emitted, archived_candidates, archived_emitted,
+   history_candidates, history_emitted, bytes, elapsed_ms, model_calls, origin, at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(event_id) DO UPDATE SET
+  project_id = excluded.project_id,
+  session_id = excluded.session_id,
+  input_id = excluded.input_id,
+  tool = excluded.tool,
+  query = excluded.query,
+  status = excluded.status,
+  cards = excluded.cards,
+  card_ids = excluded.card_ids,
+  active_candidates = excluded.active_candidates,
+  active_emitted = excluded.active_emitted,
+  archived_candidates = excluded.archived_candidates,
+  archived_emitted = excluded.archived_emitted,
+  history_candidates = excluded.history_candidates,
+  history_emitted = excluded.history_emitted,
+  bytes = excluded.bytes,
+  elapsed_ms = excluded.elapsed_ms,
+  model_calls = excluded.model_calls,
+  origin = excluded.origin,
+  at = excluded.at`;
+
+/**
+ * How far back a `memory_read` looks for the searches that carried the id. A
+ * read lands seconds after the search that prompted it; a wide window would let
+ * an unrelated re-read claim credit from an old call.
+ */
+const SEARCH_READ_WINDOW_MS = 15 * 60 * 1000;
+
+/** Newest searches the read matcher scans in one session; older ones are never the source. */
+const SEARCH_READ_MATCH_LIMIT = 200;
+
 export class MemoryStore {
   readonly storeId: string;
   readonly path: string;
@@ -321,6 +457,8 @@ export class MemoryStore {
    * writes run far less often than the input path they sit behind.
    */
   private turnEventUpsert: StatementSync | null = null;
+  private searchEventUpsert: StatementSync | null = null;
+  private searchReadInsert: StatementSync | null = null;
 
   constructor(db: DatabaseSync, storeId: string, path: string) {
     this.db = db;
@@ -1363,6 +1501,125 @@ export class MemoryStore {
       .prepare(`SELECT outcome, COUNT(*) AS n FROM turn_events${where.sql} GROUP BY outcome ORDER BY outcome ASC`)
       .all(...where.parameters)
       .map((row) => ({ outcome: str(row, "outcome") as TurnOutcome, count: num(row, "n") }));
+  }
+
+  /**
+   * Write one search row, or rewrite the row its `event_id` already owns. The
+   * upsert is what makes a replayed tool call idempotent: the same session and
+   * tool-call id can only ever contribute one row, so the denominator of the
+   * hit rate cannot be inflated by a retry.
+   */
+  recordSearchEvent(event: SearchEvent): void {
+    this.assertOpen();
+    this.write(() => {
+      this.searchEventUpsert ??= this.db.prepare(SEARCH_EVENT_UPSERT_SQL);
+      this.searchEventUpsert.run(
+        event.event_id,
+        event.project_id,
+        event.session_id,
+        event.input_id,
+        event.tool,
+        event.query,
+        event.status,
+        event.cards,
+        JSON.stringify(event.card_ids),
+        event.active_candidates,
+        event.active_emitted,
+        event.archived_candidates,
+        event.archived_emitted,
+        event.history_candidates,
+        event.history_emitted,
+        event.bytes,
+        event.elapsed_ms,
+        event.model_calls,
+        event.origin,
+        event.at,
+      );
+    });
+  }
+
+  /**
+   * Credit a read to every recent search in the session that carried this
+   * memory. The read tool knows only the memory id, so the window is the honest
+   * bound: a search older than `window_ms` cannot be what the agent followed.
+   * The insert is idempotent on `(event_id, memory_id)`.
+   */
+  recordSearchRead(input: { session_id: string; memory_id: string; at: string; window_ms?: number }): number {
+    this.assertOpen();
+    const windowMs = input.window_ms ?? SEARCH_READ_WINDOW_MS;
+    const since = new Date(Date.parse(input.at) - windowMs).toISOString();
+    const candidates = this.db
+      .prepare(
+        "SELECT event_id, card_ids FROM search_events WHERE session_id = ? AND at >= ? ORDER BY at DESC LIMIT ?",
+      )
+      .all(input.session_id, since, SEARCH_READ_MATCH_LIMIT);
+    const eventIds: string[] = [];
+    for (const row of candidates) {
+      if (!readCardIds(row).includes(input.memory_id)) continue;
+      eventIds.push(str(row, "event_id"));
+    }
+    if (eventIds.length === 0) return 0;
+    this.write(() => {
+      this.searchReadInsert ??= this.db.prepare(
+        "INSERT OR IGNORE INTO search_reads (event_id, memory_id, at) VALUES (?, ?, ?)",
+      );
+      for (const eventId of eventIds) {
+        this.searchReadInsert.run(eventId, input.memory_id, input.at);
+      }
+    });
+    return eventIds.length;
+  }
+
+  /**
+   * Aggregate counts over the search rows a filter selects. The rates are the
+   * observability reader's job: this returns sums only, so a `null` rate (no
+   * rows to divide) cannot be confused with a zero one here.
+   */
+  searchEventTotals(filter: SearchEventFilter = {}): SearchEventTotals {
+    this.assertOpen();
+    const where = searchEventWhere(filter);
+    const byTool = this.db
+      .prepare(
+        `SELECT tool, COUNT(*) AS n,
+           SUM(CASE WHEN status <> 'not_found' THEN 1 ELSE 0 END) AS non_empty,
+           SUM(cards) AS cards, SUM(model_calls) AS model_calls,
+           SUM(COALESCE(bytes, 0)) AS bytes, SUM(COALESCE(elapsed_ms, 0)) AS elapsed_ms
+         FROM search_events${where.sql} GROUP BY tool ORDER BY tool ASC`,
+      )
+      .all(...where.parameters)
+      .map((row) => ({
+        tool: str(row, "tool") as SearchTool,
+        calls: countOf(row),
+        non_empty: num(row, "non_empty"),
+        cards: num(row, "cards"),
+        model_calls: num(row, "model_calls"),
+        bytes: num(row, "bytes"),
+        elapsed_ms: num(row, "elapsed_ms"),
+      }));
+    const totals = byTool.reduce(
+      (sum, entry) => ({
+        calls: sum.calls + entry.calls,
+        non_empty: sum.non_empty + entry.non_empty,
+        cards: sum.cards + entry.cards,
+        model_calls: sum.model_calls + entry.model_calls,
+        bytes: sum.bytes + entry.bytes,
+        elapsed_ms: sum.elapsed_ms + entry.elapsed_ms,
+      }),
+      { calls: 0, non_empty: 0, cards: 0, model_calls: 0, bytes: 0, elapsed_ms: 0 },
+    );
+    const readWhere = searchEventWhere(filter, "e");
+    const readCards = countOf(
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM search_reads r JOIN search_events e ON e.event_id = r.event_id${readWhere.sql}`,
+        )
+        .get(...readWhere.parameters),
+    );
+    return {
+      ...totals,
+      read_cards: readCards,
+      by_tool: byTool.map(({ tool, calls, non_empty }) => ({ tool, calls, non_empty })),
+    };
   }
 
   upsertHotspotMembership(membership: HotspotMembership): void {

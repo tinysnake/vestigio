@@ -83,6 +83,16 @@ Item 3's internal-agent rows need the model log on, which is `VESTIGIO_MODEL_LOG
 
 Each stream rotates at 32 MiB per segment and 128 MiB per kind. The audit reads every `<kind>.jsonl` and `<kind>.N.jsonl` in the directory, so a segment already rotated away is simply absent from the totals.
 
+### Search traffic: did recall pay off?
+
+```sh
+vestigio stats [--db <path>] [--project <abs path> | --global] [--days <n>] [--json]
+```
+
+Every `memory_search` and `memory_resolve` writes one `search_events` row, including the calls that found nothing; a `memory_read` credits a card back to a recent call that showed it (same session, within 15 minutes, one credit per card). The report divides those rows: `non-empty` is calls with at least one card over all calls, `read_rate` is credited reads over cards, and `model_calls` is the LLM spend the searches caused. Item 5 above answers "how often a memory was injected"; this answers "how often a search was worth running", which needs the zero-card calls in the denominator. A window with no calls prints `n/a` rather than 0% so "nothing ran" cannot read as "everything missed".
+
+Only the pi extension's tools write rows: a `vestigio search` run from a shell, and searches made before migration 0008, are absent. Defaults are the current directory's project and the last 30 days, and the first line of the report always names both.
+
 A usage error exits 1. Missing data is a zero report, not a failure.
 
 ## Upgrade

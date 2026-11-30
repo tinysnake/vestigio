@@ -704,3 +704,68 @@ describe("cli --once", () => {
 		expect(await daemonRunning(store)).toBe(true);
 	}, 30_000);
 });
+
+describe("stats", () => {
+	const event = (overrides: Partial<import("@vestigio/core/storage").SearchEvent> = {}) => ({
+		event_id: "s-1:tool:call-1",
+		project_id: PROJECT_A,
+		session_id: "s-1",
+		input_id: "tool:call-1",
+		tool: "search" as const,
+		query: "PR 合并约定",
+		status: "partial",
+		cards: 1,
+		card_ids: ["mem-a"],
+		active_candidates: 1,
+		active_emitted: 1,
+		archived_candidates: 0,
+		archived_emitted: 0,
+		history_candidates: 0,
+		history_emitted: 0,
+		bytes: 800,
+		elapsed_ms: 30,
+		model_calls: 0,
+		origin: "live" as const,
+		at: new Date().toISOString(),
+		...overrides,
+	});
+
+	it("prints the hit rate with its denominator and the per-tool split", async () => {
+		const path = tempDbPath();
+		const store = track(openStore({ path }));
+		store.recordSearchEvent(event());
+		store.recordSearchEvent(event({ event_id: "s-1:tool:miss", input_id: "tool:miss", status: "not_found", cards: 0, card_ids: [] }));
+		store.recordSearchRead({ session_id: "s-1", memory_id: "mem-a", at: new Date().toISOString() });
+
+		const result = await run(["stats", "--db", path, "--project", PROJECT_A]);
+		expect(result.code).toBe(0);
+		expect(result.out).toContain(`search report: ${PROJECT_A}`);
+		expect(result.out).toContain("calls: 2  non-empty: 1/2 (50.0%)  cards: 1  read: 1/1 (100.0%)");
+		expect(result.out).toContain("  search: 2 calls, 1 non-empty");
+	});
+
+	it("reports no rate for a window with no calls, and refuses two scopes at once", async () => {
+		const path = tempDbPath();
+		track(openStore({ path }));
+		const result = await run(["stats", "--db", path, "--global"]);
+		expect(result.code).toBe(0);
+		expect(result.out).toContain("calls: 0  non-empty: 0/0 (n/a)");
+		expect(result.out).toContain("(no calls recorded in this window)");
+
+		const both = await run(["stats", "--db", path, "--global", "--project", PROJECT_A]);
+		expect(both.code).toBe(2);
+		expect(both.err).toContain("mutually exclusive");
+	});
+
+	it("drops rows older than the window from the rate", async () => {
+		const path = tempDbPath();
+		const store = track(openStore({ path }));
+		const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
+		store.recordSearchEvent(event({ event_id: "old", input_id: "tool:old", at: old }));
+
+		const recent = await run(["stats", "--db", path, "--project", PROJECT_A, "--days", "30"]);
+		expect(recent.out).toContain("calls: 0");
+		const wide = await run(["stats", "--db", path, "--project", PROJECT_A, "--days", "60", "--json"]);
+		expect((JSON.parse(wide.out) as { calls: number }).calls).toBe(1);
+	});
+});

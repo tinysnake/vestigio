@@ -47,7 +47,7 @@ describe("memory title migration", () => {
 
     const store = openStore({ path });
     try {
-      expect(store.listMigrations().map((migration) => migration.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(store.listMigrations().map((migration) => migration.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
       expect(store.readMemory(legacy.uri)?.title).toBe(buildTitle(inner));
       expect(store.readMemory(current.uri)?.title).toBe(buildTitle("新格式标题"));
       expect(store.integrityCheck()).toEqual({
