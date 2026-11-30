@@ -21,17 +21,11 @@ function prepared() {
     source_instance: "local",
     timeout_ms: 5_000,
   });
-  return { port, log };
-}
-
-type Read = { readonly text: string; readonly path: string; readonly limit: string };
-
-function reads(log: string): Read[] {
-  return argvLog(log).map((argv) => ({
+  return { port, log, asked: () => argvLog(log).map((argv) => ({
     text: argv[argv.indexOf("--search") + 1] ?? "",
     path: argv[argv.indexOf("--project-path") + 1] ?? "",
     limit: argv[argv.indexOf("--limit") + 1] ?? "",
-  }));
+  })) };
 }
 
 function hit(uuid: string, text: string) {
@@ -51,82 +45,98 @@ function hit(uuid: string, text: string) {
   };
 }
 
-describe("search — subject terms across the repository's directories", () => {
-  it("asks every directory with the OR of the subject terms, in order", async () => {
-    const { port, log } = prepared();
-    setFakeEnv({ FAKE_OBELISK_ARGV_LOG: log, FAKE_OBELISK_SEARCH: JSON.stringify([hit("u-1", "选了 pnpm 而不是 npm")]) });
+const question = "vestigio 记忆 检索";
 
-    const result = await port.search({
-      text: "vestigio 记忆 检索",
-      project_path: "/repo",
-      project_paths: ["/repo", "/repo-wt"],
-      limit: 5,
-    });
-
-    expect(result.ok).toBe(true);
-    expect(reads(log).map((read) => read.path)).toEqual(["/repo", "/repo-wt"]);
-    expect(reads(log).map((read) => read.text)).toEqual([
-      "vestigio* OR 记忆* OR 检索*",
-      "vestigio* OR 记忆* OR 检索*",
-    ]);
-    // The adapter over-scans ×3 on its own, so 5 × 3 (here) × 3 (there) reaches
-    // the CLI: over-fetching is what keeps the caller's limit honest after echoes drop.
-    expect(reads(log)[0]?.limit).toBe("45");
-    expect(result.ok && result.value.hits).toHaveLength(1);
-  });
-
-  it("drops the question coming back, then asks one word in every directory", async () => {
-    const { port, log } = prepared();
+describe("search — the question first, its subject terms only when the page is short", () => {
+  it("asks the question as it stands and stops when the page is full", async () => {
+    const { port, asked } = prepared();
     setFakeEnv({
-      FAKE_OBELISK_ARGV_LOG: log,
-      FAKE_OBELISK_SEARCH: JSON.stringify([hit("u-1", 'memory_search("vestigio 记忆 检索") -> not_found')]),
+      FAKE_OBELISK_ARGV_LOG: join((temp as TempHome).home, "argv.log"),
+      FAKE_OBELISK_SEARCH: JSON.stringify([hit("u-1", "一"), hit("u-2", "二")]),
     });
 
     const result = await port.search({
-      text: "vestigio 记忆 检索",
-      project_path: "/repo",
-      project_paths: ["/repo", "/repo-wt"],
-      limit: 5,
-    });
-
-    expect(result.ok && result.value.hits).toEqual([]);
-    expect(reads(log).map((read) => read.text)).toEqual([
-      "vestigio* OR 记忆* OR 检索*",
-      "vestigio* OR 记忆* OR 检索*",
-      "vestigio*",
-      "vestigio*",
-    ]);
-  });
-
-  it("stops at the caller's limit even when a directory repeats itself", async () => {
-    const { port, log } = prepared();
-    setFakeEnv({
-      FAKE_OBELISK_ARGV_LOG: log,
-      FAKE_OBELISK_SEARCH: JSON.stringify([hit("u-1", "一"), hit("u-2", "二"), hit("u-3", "三")]),
-    });
-
-    const result = await port.search({
-      text: "记忆 检索",
+      text: question,
       project_path: "/repo",
       project_paths: ["/repo", "/repo-wt"],
       limit: 2,
     });
 
     expect(result.ok && result.value.hits).toHaveLength(2);
+    // The adapter already asks each bare term as a prefix (`query.ts`), so the
+    // question reaches the CLI as an AND of prefixes.
+    expect(asked().map((read) => read.text)).toEqual(["vestigio* 记忆* 检索*", "vestigio* 记忆* 检索*"]);
+    expect(asked().map((read) => read.path)).toEqual(["/repo", "/repo-wt"]);
+  });
+
+  it("keeps the exact hits first and widens with the OR of the subject terms", async () => {
+    const { port, asked } = prepared();
+    setFakeEnv({
+      FAKE_OBELISK_ARGV_LOG: join((temp as TempHome).home, "argv.log"),
+      FAKE_OBELISK_SEARCH: JSON.stringify([hit("u-1", "选了 pnpm 而不是 npm")]),
+    });
+
+    const result = await port.search({
+      text: question,
+      project_path: "/repo",
+      project_paths: ["/repo", "/repo-wt"],
+      limit: 5,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(asked().map((read) => read.text)).toEqual([
+      "vestigio* 记忆* 检索*",
+      "vestigio* 记忆* 检索*",
+      "vestigio* OR 记忆* OR 检索*",
+      "vestigio* OR 记忆* OR 检索*",
+    ]);
+    // The adapter over-scans ×3 on its own, so 5 × 3 (here) × 3 (there) reaches
+    // the CLI: over-fetching is what keeps the caller's limit honest after echoes drop.
+    expect(asked()[0]?.limit).toBe("45");
+    expect(result.ok && result.value.hits.map((found) => found.text)).toEqual(["选了 pnpm 而不是 npm"]);
+  });
+
+  it("drops the question coming back, then asks one word in every directory", async () => {
+    const { port, asked } = prepared();
+    setFakeEnv({
+      FAKE_OBELISK_ARGV_LOG: join((temp as TempHome).home, "argv.log"),
+      FAKE_OBELISK_SEARCH: JSON.stringify([hit("u-1", `memory_search("${question}") -> not_found`)]),
+    });
+
+    const result = await port.search({
+      text: question,
+      project_path: "/repo",
+      project_paths: ["/repo", "/repo-wt"],
+      limit: 5,
+    });
+
+    expect(result.ok && result.value.hits).toEqual([]);
+    expect(asked().map((read) => read.text)).toEqual([
+      "vestigio* 记忆* 检索*",
+      "vestigio* 记忆* 检索*",
+      "vestigio* OR 记忆* OR 检索*",
+      "vestigio* OR 记忆* OR 检索*",
+      "vestigio*",
+      "vestigio*",
+    ]);
   });
 
   it("reports a failure when no directory answered", async () => {
-    const { port, log } = prepared();
-    setFakeEnv({ FAKE_OBELISK_ARGV_LOG: log, FAKE_OBELISK_SEARCH: "[]", FAKE_OBELISK_EXIT: "1" });
+    const { port, asked } = prepared();
+    setFakeEnv({
+      FAKE_OBELISK_ARGV_LOG: join((temp as TempHome).home, "argv.log"),
+      FAKE_OBELISK_SEARCH: "[]",
+      FAKE_OBELISK_EXIT: "1",
+    });
 
     const result = await port.search({
-      text: "vestigio 记忆 检索",
+      text: question,
       project_path: "/repo",
       project_paths: ["/repo", "/repo-wt"],
       limit: 5,
     });
 
     expect(result.ok).toBe(false);
-    expect(reads(log)).toHaveLength(2);
+    expect(asked()).toHaveLength(2);
   });
 });

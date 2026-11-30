@@ -145,18 +145,41 @@ export function createObeliskHistoryPort(options: ObeliskHistoryOptions): Histor
 
       const subject = orQuery(input.text);
       try {
-        // The index ANDs bare terms, so a question is asked as an OR of its
-        // subject terms; a hit that only repeats the question is not an answer.
-        let pass = await readAll(subject.text ?? input.text);
-        if (pass.answered.length === 0) {
-          return failureOf(pass.failures[0] ?? new Error("no history path answered"));
+        // The question as asked first: when the index can already give a full
+        // page for it, that page is the most precise answer available and
+        // nothing else is asked. Only a short page is widened with the OR of
+        // the subject terms, and the exact hits keep the top of that page.
+        const exact = await readAll(input.text);
+        if (exact.answered.length === 0) {
+          return failureOf(exact.failures[0] ?? new Error("no history path answered"));
         }
-        let hits = mergeByRank(pass.answered).filter((hit) => !echoesQuery(hit.text, input.text));
+        let pass = exact;
+        let hits = mergeByRank(exact.answered).filter((hit) => !echoesQuery(hit.text, input.text));
+        if (hits.length < input.limit && subject.text !== null) {
+          const widened = await readAll(subject.text);
+          pass = {
+            answered: [...exact.answered, ...widened.answered],
+            failures: [...exact.failures, ...widened.failures],
+            every_path_resolved: exact.every_path_resolved && widened.every_path_resolved,
+            spent_ms: exact.spent_ms + widened.spent_ms,
+          };
+          hits = mergeByRank([hits, mergeByRank(widened.answered)]).filter(
+            (hit) => !echoesQuery(hit.text, input.text),
+          );
+        }
         if (hits.length === 0 && pass.failures.length === 0) {
           const again = subjectTerm(input.text);
           if (again !== null) {
-            pass = await readAll(again);
-            hits = mergeByRank(pass.answered).filter((hit) => !echoesQuery(hit.text, input.text));
+            const narrowed = await readAll(again);
+            pass = {
+              answered: [...pass.answered, ...narrowed.answered],
+              failures: [...pass.failures, ...narrowed.failures],
+              every_path_resolved: pass.every_path_resolved && narrowed.every_path_resolved,
+              spent_ms: pass.spent_ms + narrowed.spent_ms,
+            };
+            hits = mergeByRank([hits, mergeByRank(narrowed.answered)]).filter(
+              (hit) => !echoesQuery(hit.text, input.text),
+            );
           }
         }
         // A search that could not cover every directory must not report "no
