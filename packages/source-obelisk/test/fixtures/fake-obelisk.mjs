@@ -14,6 +14,9 @@
 //   FAKE_OBELISK_SLEEP_MS     delay before printing anything
 //   FAKE_OBELISK_IGNORE_TERM  ignore SIGTERM (SIGKILL still works)
 //   FAKE_OBELISK_ARGV_LOG     file to append one JSON line of argv to
+//
+// In FAKE_OBELISK_SEARCH, the token `$PROJECT` is replaced by the slug of the
+// `--project-path` the adapter asked for.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 const argv = process.argv.slice(2);
@@ -59,7 +62,15 @@ if (raw !== undefined) {
   process.exit(exit_code);
 }
 
-const payload =
+let payload =
   argv[0] === "--query" ? process.env["FAKE_OBELISK_QUERY"] : process.env["FAKE_OBELISK_SEARCH"];
+// `$PROJECT` stands for the slug of the asked directory, so one payload can be
+// a plausible answer for whichever path the adapter happens to read.
+const asked_at = argv.indexOf("--project-path");
+if (payload !== undefined && asked_at !== -1) {
+  const asked = argv[asked_at + 1] ?? "";
+  const slug = `-${asked.replace(/^\/+/, "").split("/").join("-")}`;
+  payload = payload.split("$PROJECT").join(slug);
+}
 process.stdout.write(payload ?? "[]");
 process.exit(exit_code);

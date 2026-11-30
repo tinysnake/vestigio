@@ -6,6 +6,7 @@ import { INDEX_RELATIVE_PATH } from "./pinned.js";
 import { ObeliskSource, type ObeliskSourceOptions } from "./source.js";
 import type { SearchHit } from "./hit.js";
 import type { ReadMessage } from "./read.js";
+import { orQuery, subjectTerm } from "./terms.js";
 
 /**
  * The Obelisk adapter narrowed to the `HistoryPort` that `@vestigio/core`
@@ -75,6 +76,20 @@ function toHistoryMessage(message: ReadMessage): HistoryMessage {
   return { source_ref: message.source_ref, text: message.text, role: message.role };
 }
 
+/**
+ * True when a message is only the question coming back: the tool's own record of
+ * a search quotes the query, so it matches every word of it and would otherwise
+ * rank first for the very search it logged.
+ */
+function echoesQuery(text: string, query: string): boolean {
+  const flat = (value: string) => value.replace(/\s+/gu, " ").trim();
+  const trimmed = flat(query);
+  return trimmed.length > 0 && flat(text).includes(trimmed);
+}
+
+/** The most messages one history read may ask the index for. */
+const MAX_FETCH_LIMIT = 100;
+
 export function createObeliskHistoryPort(options: ObeliskHistoryOptions): HistoryPort {
   const adapterOptions: ObeliskSourceOptions = {
     home: options.home,
@@ -99,62 +114,67 @@ export function createObeliskHistoryPort(options: ObeliskHistoryOptions): Histor
 
     async search(input) {
       const paths = (input.project_paths ?? [input.project_path]).slice(0, MAX_HISTORY_PATHS);
-      if (paths.length <= 1) {
-        try {
-          const found = await source.search({
-            text: input.text,
-            project_path: paths[0] ?? input.project_path,
-            limit: input.limit,
-          });
-          return {
-            ok: true,
-            value: {
-              hits: found.hits.map(toHistoryHit),
-              evidence: found.evidence,
-              elapsed_ms: found.timing.total_ms,
-            },
-          };
-        } catch (error) {
-          return failureOf(error);
-        }
-      }
+      // Over-fetch: a message that only repeats the question is dropped below,
+      // and a dropped hit must not leave a shorter answer than the caller asked
+      // for. The bound keeps one call from turning into a page of context.
+      const fetchLimit = Math.min(Math.max(input.limit * 3, 12), MAX_FETCH_LIMIT);
+
       // Read the directories in order, never at the same time: Obelisk's index
       // has a single writer, so concurrent searches each attempt the refresh and
       // serialize on its lock. On a large index that means minutes, not
       // milliseconds (measured on a 5.9 GB index: four concurrent searches
-      // outlived a 180 s timeout, while a warm sequential read costs ~134 ms).
-      const answered: (readonly SearchHit[])[] = [];
-      const failures: unknown[] = [];
-      let every_path_resolved = true;
-      let slowest_ms = 0;
-      for (const project_path of paths) {
-        try {
-          const found = await source.search({ text: input.text, project_path, limit: input.limit });
-          answered.push(found.hits);
-          if (found.evidence !== "resolved") every_path_resolved = false;
-          slowest_ms = Math.max(slowest_ms, found.timing.total_ms);
-        } catch (error) {
-          failures.push(error);
-          every_path_resolved = false;
+      // outlived a 180 s timeout, while a warm sequential read costs ~105 ms).
+      const readAll = async (text: string) => {
+        const answered: (readonly SearchHit[])[] = [];
+        const failures: unknown[] = [];
+        let every_path_resolved = true;
+        let spent_ms = 0;
+        for (const project_path of paths) {
+          try {
+            const found = await source.search({ text, project_path, limit: fetchLimit });
+            answered.push(found.hits);
+            if (found.evidence !== "resolved") every_path_resolved = false;
+            spent_ms += found.timing.total_ms;
+          } catch (error) {
+            failures.push(error);
+            every_path_resolved = false;
+          }
         }
-      }
-      if (answered.length === 0) {
-        return failureOf(failures[0] ?? new Error("no history path answered"));
-      }
-      const hits = mergeByRank(answered);
-      // A search that could not cover every directory must not report "no
-      // matches": that is the incomplete-scope answer the callers measure.
-      if (hits.length === 0 && failures.length > 0) {
-        return failureOf(failures[0]);
-      }
-      return {
-        ok: true,
-        value: {
-          hits: hits.map(toHistoryHit),
-          evidence: every_path_resolved ? "resolved" : "ids_only",
-          elapsed_ms: slowest_ms,
-        },
+        return { answered, failures, every_path_resolved, spent_ms };
       };
+
+      const subject = orQuery(input.text);
+      try {
+        // The index ANDs bare terms, so a question is asked as an OR of its
+        // subject terms; a hit that only repeats the question is not an answer.
+        let pass = await readAll(subject.text ?? input.text);
+        if (pass.answered.length === 0) {
+          return failureOf(pass.failures[0] ?? new Error("no history path answered"));
+        }
+        let hits = mergeByRank(pass.answered).filter((hit) => !echoesQuery(hit.text, input.text));
+        if (hits.length === 0 && pass.failures.length === 0) {
+          const again = subjectTerm(input.text);
+          if (again !== null) {
+            pass = await readAll(again);
+            hits = mergeByRank(pass.answered).filter((hit) => !echoesQuery(hit.text, input.text));
+          }
+        }
+        // A search that could not cover every directory must not report "no
+        // matches": that is the incomplete-scope answer the callers measure.
+        if (hits.length === 0 && pass.failures.length > 0) {
+          return failureOf(pass.failures[0]);
+        }
+        return {
+          ok: true,
+          value: {
+            hits: hits.slice(0, input.limit).map(toHistoryHit),
+            evidence: pass.every_path_resolved ? "resolved" : "ids_only",
+            elapsed_ms: pass.spent_ms,
+          },
+        };
+      } catch (error) {
+        return failureOf(error);
+      }
     },
 
     /**
