@@ -118,18 +118,30 @@ export function createObeliskHistoryPort(options: ObeliskHistoryOptions): Histor
           return failureOf(error);
         }
       }
-      // One index read per directory, at the same time: a cold index refresh is
-      // the expensive part and it is shared, so parallel paths cost barely more
-      // than the slowest one.
-      const settled = await Promise.allSettled(
-        paths.map((project_path) => source.search({ text: input.text, project_path, limit: input.limit })),
-      );
-      const failures = settled.flatMap((entry) => (entry.status === "rejected" ? [entry.reason] : []));
-      const succeeded = settled.flatMap((entry) => (entry.status === "fulfilled" ? [entry.value] : []));
-      if (succeeded.length === 0) {
+      // Read the directories in order, never at the same time: Obelisk's index
+      // has a single writer, so concurrent searches each attempt the refresh and
+      // serialize on its lock. On a large index that means minutes, not
+      // milliseconds (measured on a 5.9 GB index: four concurrent searches
+      // outlived a 180 s timeout, while a warm sequential read costs ~134 ms).
+      const answered: (readonly SearchHit[])[] = [];
+      const failures: unknown[] = [];
+      let every_path_resolved = true;
+      let slowest_ms = 0;
+      for (const project_path of paths) {
+        try {
+          const found = await source.search({ text: input.text, project_path, limit: input.limit });
+          answered.push(found.hits);
+          if (found.evidence !== "resolved") every_path_resolved = false;
+          slowest_ms = Math.max(slowest_ms, found.timing.total_ms);
+        } catch (error) {
+          failures.push(error);
+          every_path_resolved = false;
+        }
+      }
+      if (answered.length === 0) {
         return failureOf(failures[0] ?? new Error("no history path answered"));
       }
-      const hits = mergeByRank(succeeded.map((found) => found.hits));
+      const hits = mergeByRank(answered);
       // A search that could not cover every directory must not report "no
       // matches": that is the incomplete-scope answer the callers measure.
       if (hits.length === 0 && failures.length > 0) {
@@ -139,8 +151,8 @@ export function createObeliskHistoryPort(options: ObeliskHistoryOptions): Histor
         ok: true,
         value: {
           hits: hits.map(toHistoryHit),
-          evidence: succeeded.every((found) => found.evidence === "resolved") ? "resolved" : "ids_only",
-          elapsed_ms: Math.max(...succeeded.map((found) => found.timing.total_ms)),
+          evidence: every_path_resolved ? "resolved" : "ids_only",
+          elapsed_ms: slowest_ms,
         },
       };
     },

@@ -358,9 +358,11 @@ export function repositoryWorktrees(
 
 /**
  * How many directories one history search may cover. Each one costs a separate
- * index read, so the set is bounded rather than exhaustive.
+ * index read (~134 ms warm, measured), and they run in sequence because the
+ * index has a single writer, so this is what keeps an explicit history ask
+ * inside a couple of seconds.
  */
-export const MAX_HISTORY_PATHS = 8;
+export const MAX_HISTORY_PATHS = 12;
 
 /**
  * The history scope for a session running in `cwd` of the repository `projectId`:
