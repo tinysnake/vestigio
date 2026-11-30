@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { ProjectSettingsError } from "@vestigio/core/project";
 import { readConfig } from "./config.js";
-import { resolveEnv } from "@vestigio/config";
+import { applyConfigToEnv, resolveEnv } from "@vestigio/config";
 import { connectPi } from "./daemon-adapter.js";
 import { sessionProjectId } from "./state.js";
 
@@ -37,6 +37,10 @@ export const PROJECT_SETTINGS_INSTRUCTIONS = (problem: string): string => [
 ].join("\n");
 
 export default function vestigio(pi: ExtensionAPI): void {
+	// The recorders read their switches from `process.env`, so the file has to
+	// reach it here: this process writes its own model log, and the daemon it may
+	// spawn inherits the same variables.
+	applyConfigToEnv();
 	const config = readConfig(resolveEnv());
 	if (!config.enabled) return;
 

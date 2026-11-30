@@ -68,8 +68,8 @@ node eval/observability/audit.mjs [--store <path>] [--obs-dir <dir>] [--json]
 | --- | --- | --- | --- |
 | 1 | Agent runs（agent 运行记录） | How many runs, how long, how many turns, which models | `agent-runs.jsonl` |
 | 2 | Interface calls（接口调用） | Which routes the daemon served, what share succeeded, why it refused | `iface.jsonl` |
-| 3 | Token spend（token 消耗，主 agent 与内部 agent 分开） | What the main agent and each internal agent spent | `agent-runs.jsonl`, `model.jsonl` |
-| 4 | Duration（运行耗时） | Wall time per run and per internal invocation | `agent-runs.jsonl`, `model.jsonl` |
+| 3 | Token spend（token 消耗，主 agent 与内部 agent 分开） | What the main agent and each internal agent spent | `agent-runs.jsonl`, `context/model/*.jsonl` |
+| 4 | Duration（运行耗时） | Wall time per run and per internal invocation | `agent-runs.jsonl`, `context/model/*.jsonl` |
 | 5 | Memory injection（memory 注入） | How often a memory reached a turn, and over which denominator | `turn_events`, `injection_receipts`, `project_activity`, `usage_events` |
 | 6 | Memory and pool（记忆与临时池） | Head revisions by state, the temporary ones, per-project occupancy | `memory_heads`, `memories`, `hotspot_memberships` |
 
@@ -77,9 +77,9 @@ Item 5 prints two probabilities. The turn-scoped one is `delivered / (turns - ho
 
 Item 6 counts the latest head revision of every memory by state, how many of them are temporary (`medium_ready`), and each project's occupancy as `members / capacity`, where the capacity is the one the store recorded or, when it recorded none, the value from `--capacity` (default 32).
 
-`--since` reaches `agent-runs.jsonl`, `iface.jsonl`, `model.jsonl`, `turn_events` and `usage_events`. `injection_receipts` has no project column and `project_activity` has no time column, and item 6 is a snapshot. The report names every place a filter cannot reach in its notes block, so read those before comparing two filtered runs.
+`--since` reaches `agent-runs.jsonl`, `iface.jsonl`, `context/model/*.jsonl`, `turn_events` and `usage_events`. `injection_receipts` has no project column and `project_activity` has no time column, and item 6 is a snapshot. The report names every place a filter cannot reach in its notes block, so read those before comparing two filtered runs.
 
-Item 3's internal-agent rows need `VESTIGIO_MODEL_LOG=1` on the daemon; without it that half reports no data, and the header lists every debug switch it checked. The main-agent total counts a run whose assistant message carried no `usage` under `incomplete_runs` instead of as zeros, so treat it as a lower bound.
+Item 3's internal-agent rows need the model log on, which is `VESTIGIO_MODEL_LOG=1` or `"model_log": true` under `logging` in the config file; without it that half reports no data, and the header lists every debug switch it checked. Item 2's per-request lines need `"iface_log": true` the same way; the per-lifetime snapshot is written either way. Both switches are read when a process starts, so restart pi and the daemon after changing them. The main-agent total counts a run whose assistant message carried no `usage` under `incomplete_runs` instead of as zeros, so treat it as a lower bound.
 
 Each stream rotates at 32 MiB per segment and 128 MiB per kind. The audit reads every `<kind>.jsonl` and `<kind>.N.jsonl` in the directory, so a segment already rotated away is simply absent from the totals.
 

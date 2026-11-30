@@ -207,6 +207,34 @@ describe("logging.activity", () => {
 	});
 });
 
+describe("logging.model_log and logging.iface_log", () => {
+	it("default off and reach the environment as the switches the recorders read", () => {
+		expect(CONFIG_DEFAULTS["logging.model_log"]).toBe(false);
+		expect(CONFIG_DEFAULTS["logging.iface_log"]).toBe(false);
+		expect(configToEnv({ logging: { model_log: true, iface_log: true } })).toEqual({
+			VESTIGIO_MODEL_LOG: "1",
+			VESTIGIO_IFACE_LOG: "1",
+		});
+		expect(configToEnv({ logging: { model_log: false, iface_log: false } })).toEqual({
+			VESTIGIO_MODEL_LOG: "0",
+			VESTIGIO_IFACE_LOG: "0",
+		});
+	});
+
+	it("rejects a value that is not a boolean", () => {
+		expect(() => loadConfigFile({}, { home: tempHome({ logging: { model_log: 1 } }) })).toThrow(/logging\.model_log/);
+		expect(() => loadConfigFile({}, { home: tempHome({ logging: { iface_log: "on" } }) })).toThrow(/logging\.iface_log/);
+	});
+
+	it("lets an explicit variable win and still fills a spawned process", () => {
+		const home = tempHome({ logging: { model_log: true } });
+		expect(resolveEnv({ VESTIGIO_MODEL_LOG: "0" }, { home }).VESTIGIO_MODEL_LOG).toBe("0");
+		const env: Record<string, string | undefined> = {};
+		applyConfigToEnv(env, { home });
+		expect(env.VESTIGIO_MODEL_LOG).toBe("1");
+	});
+});
+
 describe("saveActivity", () => {
 	it("creates the default file and keeps other keys", () => {
 		const home = tempHome({ store: "/tmp/s.sqlite", model: { id: "m" } });
@@ -220,6 +248,16 @@ describe("saveActivity", () => {
 		const next = loadConfigFile({}, { home });
 		expect(next?.logging?.activity).toBe(false);
 		expect(next?.store).toBe("/tmp/s.sqlite");
+	});
+
+	it("keeps the other logging switches when it writes activity", () => {
+		const home = tempHome({ logging: { model_log: true, iface_log: true } });
+		expect(saveActivity(true, {}, { home }).status).toBe("saved");
+		expect(JSON.parse(readFileSync(defaultConfigPath({ home }), "utf8")).logging).toEqual({
+			model_log: true,
+			iface_log: true,
+			activity: true,
+		});
 	});
 
 	it("writes a fresh file when the default one is missing", () => {

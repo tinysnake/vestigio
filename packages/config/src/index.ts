@@ -60,6 +60,10 @@ export type LoggingSection = {
 	readonly decision_log?: string | null;
 	/** The on-screen activity panel; off unless the operator turns it on. */
 	readonly activity?: boolean;
+	/** Per-invocation model-call logs under `context/model/`; off unless turned on. */
+	readonly model_log?: boolean;
+	/** One `iface.jsonl` line per daemon request; off unless turned on. */
+	readonly iface_log?: boolean;
 };
 
 export type ConfigFile = {
@@ -80,7 +84,7 @@ const MODEL_KEYS = ["base_url", "id", "api_key", "thinking", "agents"] as const;
 const AGENT_MODEL_KEYS = ["id", "thinking"] as const;
 const RETRIEVAL_KEYS = ["budget_bytes", "max_memories", "min_score", "pool_capacity", "timeout_ms"] as const;
 const HISTORY_KEYS = ["obelisk_home", "obelisk_cli"] as const;
-const LOGGING_KEYS = ["decision_log", "activity"] as const;
+const LOGGING_KEYS = ["decision_log", "activity", "model_log", "iface_log"] as const;
 const THINKING_LEVELS: readonly ModelThinking[] = ["off", "low", "medium", "high"];
 
 export function defaultConfigPath(options: ConfigOptions = {}): string {
@@ -209,6 +213,8 @@ export function configToEnv(file: ConfigFile): Record<string, string> {
 		out["VESTIGIO_DECISION_LOG"] = logging.decision_log;
 	}
 	if (logging?.activity !== undefined) out["VESTIGIO_ACTIVITY"] = logging.activity ? "1" : "0";
+	if (logging?.model_log !== undefined) out["VESTIGIO_MODEL_LOG"] = logging.model_log ? "1" : "0";
+	if (logging?.iface_log !== undefined) out["VESTIGIO_IFACE_LOG"] = logging.iface_log ? "1" : "0";
 	return out;
 }
 
@@ -220,6 +226,8 @@ export const CONFIG_DEFAULTS = {
 	"retrieval.pool_capacity": DEFAULT_HOTSPOT_POOL_CAPACITY,
 	"retrieval.timeout_ms": DEFAULT_HOTSPOT_TIMEOUT_MS,
 	"logging.activity": false,
+	"logging.model_log": false,
+	"logging.iface_log": false,
 } as const;
 
 function parseConfig(text: string, path: string, options: ConfigOptions): ConfigFile {
@@ -353,11 +361,13 @@ function parseHistory(section: unknown, path: string, base: string, options: Con
 function parseLogging(section: unknown, path: string, base: string, options: ConfigOptions): LoggingSection {
 	const record = objectAt(section, path, "logging");
 	onlyKeys(record, path, "logging", LOGGING_KEYS);
-	const out: { decision_log?: string | null; activity?: boolean } = {};
+	const out: { decision_log?: string | null; activity?: boolean; model_log?: boolean; iface_log?: boolean } = {};
 	if (record["decision_log"] !== undefined) {
 		out.decision_log = record["decision_log"] === null ? null : pathAt(record["decision_log"], path, "logging.decision_log", base, options);
 	}
 	if (record["activity"] !== undefined) out.activity = boolAt(record["activity"], path, "logging.activity");
+	if (record["model_log"] !== undefined) out.model_log = boolAt(record["model_log"], path, "logging.model_log");
+	if (record["iface_log"] !== undefined) out.iface_log = boolAt(record["iface_log"], path, "logging.iface_log");
 	return out;
 }
 
