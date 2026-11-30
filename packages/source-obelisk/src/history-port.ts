@@ -6,6 +6,7 @@ import { INDEX_RELATIVE_PATH } from "./pinned.js";
 import { ObeliskSource, type ObeliskSourceOptions } from "./source.js";
 import type { SearchHit } from "./hit.js";
 import type { ReadMessage } from "./read.js";
+import { isToolTranscript } from "./noise.js";
 import { orQuery, subjectTerm } from "./terms.js";
 
 /**
@@ -81,6 +82,10 @@ function toHistoryMessage(message: ReadMessage): HistoryMessage {
  * a search quotes the query, so it matches every word of it and would otherwise
  * rank first for the very search it logged.
  */
+function keepable(text: string, query: string): boolean {
+  return !echoesQuery(text, query) && !isToolTranscript(text);
+}
+
 function echoesQuery(text: string, query: string): boolean {
   const flat = (value: string) => value.replace(/\s+/gu, " ").trim();
   const trimmed = flat(query);
@@ -154,7 +159,7 @@ export function createObeliskHistoryPort(options: ObeliskHistoryOptions): Histor
           return failureOf(exact.failures[0] ?? new Error("no history path answered"));
         }
         let pass = exact;
-        let hits = mergeByRank(exact.answered).filter((hit) => !echoesQuery(hit.text, input.text));
+        let hits = mergeByRank(exact.answered).filter((hit) => keepable(hit.text, input.text));
         if (hits.length < input.limit && subject.text !== null) {
           const widened = await readAll(subject.text);
           pass = {
@@ -164,7 +169,7 @@ export function createObeliskHistoryPort(options: ObeliskHistoryOptions): Histor
             spent_ms: exact.spent_ms + widened.spent_ms,
           };
           hits = mergeByRank([hits, mergeByRank(widened.answered)]).filter(
-            (hit) => !echoesQuery(hit.text, input.text),
+            (hit) => keepable(hit.text, input.text),
           );
         }
         if (hits.length === 0 && pass.failures.length === 0) {
@@ -178,7 +183,7 @@ export function createObeliskHistoryPort(options: ObeliskHistoryOptions): Histor
               spent_ms: pass.spent_ms + narrowed.spent_ms,
             };
             hits = mergeByRank([hits, mergeByRank(narrowed.answered)]).filter(
-              (hit) => !echoesQuery(hit.text, input.text),
+              (hit) => keepable(hit.text, input.text),
             );
           }
         }
