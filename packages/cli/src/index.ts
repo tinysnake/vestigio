@@ -20,12 +20,12 @@ import type { MemoryUri, Scope } from "@vestigio/core";
 import { layeredSearch, readMemoryResult, type HistoryPort } from "@vestigio/core/retrieval";
 import type { ModelPort, ModelThinking, ResolveOutcome } from "@vestigio/core/resolver";
 import { requestKeyOf, resolveMemory } from "@vestigio/core/resolver";
-import { createModelInvocationRecorder, modelLogFromEnv, type ModelCallObserver } from "@vestigio/core/observability";
-import { openStore, type MemoryStore } from "@vestigio/core/storage";
+import { createModelInvocationRecorder, modelLogFromEnv, readSearchStats, type ModelCallObserver } from "@vestigio/core/observability";
+import { openStore, type MemoryStore, type SearchEventFilter } from "@vestigio/core/storage";
 import { describeProjectIdentity, resolveProjectId, withProjectAliases } from "@vestigio/core/project";
 import { createAgentModelPort, type OpenAiCompatibleOptions } from "@vestigio/model-client";
 import { agentModelSettings } from "@vestigio/config";
-import { formatFreshnessLines, formatProjectIdentityHuman, formatProjectsHuman, formatReadHuman, formatReassignmentHuman, formatSearchHuman, staleCardLine } from "./format.js";
+import { formatFreshnessLines, formatProjectIdentityHuman, formatProjectsHuman, formatReadHuman, formatReassignmentHuman, formatSearchHuman, formatSearchStatsHuman, staleCardLine } from "./format.js";
 import { createObeliskHistoryPort, obeliskIndexPath, type ObeliskHistoryOptions } from "@vestigio/source-obelisk";
 import { openDaemon, VestigioClient } from "@vestigio/client";
 import {
@@ -55,6 +55,7 @@ Usage:
   vestigio projects id [<path>] [--dir <path>] [--json]
   vestigio projects move <from> <to> [--db <path>] [--json]
   vestigio resolve [--db <path>] (--project <abs path> | --global) --question <text> [options]
+  vestigio stats  [--db <path>] [--project <abs path> | --global] [--days <n>] [--json]
   vestigio jobs run [--db <path>] [--limit <1..20>] [options]
   vestigio stop   [--db <path>]
   vestigio --help
@@ -92,6 +93,13 @@ Projects options:
 
   An id printed here is the only id a store call may use; never construct one
   from a path.
+
+Stats options:
+  --days <1..3650>         Window in days, ending now (default 30).
+  The report counts memory_search and memory_resolve calls, how many returned a
+  card, how many cards were then opened with memory_read, and the model calls and
+  elapsed time spent. A rate with no calls prints "n/a", not 0%. With neither
+  --project nor --global it reports the cwd's project.
 
 Resolve options:
   --model-base-url <url>   OpenAI-compatible base URL (default: VESTIGIO_MODEL_BASE_URL).
@@ -201,6 +209,7 @@ const VALUE_FLAGS = new Set([
   "model-thinking",
   "cost-input",
   "cost-output",
+  "days",
   "source",
   "session-id",
   "session-ref",
@@ -432,6 +441,39 @@ async function runSearch(context: CommandContext): Promise<number> {
       formatSearchHuman(outcome, {
         history_index: obelisk === null ? null : historyIndexPath(obelisk.home),
       }),
+    );
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+/**
+ * Report search traffic over a window: how often the memory tools ran, how often
+ * they returned a card, and how often that card was opened. Defaults to the
+ * cwd's project and the last 30 days so the printed rate always names its scope.
+ */
+function runStats(context: CommandContext): number {
+  noExtraPositionals(context.parsed, "stats");
+  const dbPath = databasePath(context.parsed);
+  const project = stringFlag(context.parsed, "project");
+  const global = context.parsed.flags.get("global") === true;
+  if (project !== undefined && global) {
+    throw new UsageError("--project and --global are mutually exclusive");
+  }
+  const days = integerFlag(context.parsed, "days", 1, 3650) ?? 30;
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+  const projectId = global ? null : resolveProjectId(project ?? process.cwd());
+  const open = context.deps.open ?? openStore;
+  const store = open({ path: dbPath });
+  try {
+    const filter: SearchEventFilter = projectId === null ? { since } : { since, project_id: projectId };
+    const stats = readSearchStats(store, filter);
+    emit(
+      context.io,
+      context.parsed,
+      { project_id: projectId, since, days, ...stats },
+      formatSearchStatsHuman(stats, { project_id: projectId, since }),
     );
     return 0;
   } finally {
@@ -1008,6 +1050,8 @@ export async function main(
         return await runResolve(context);
       case "projects":
         return runProjects(context);
+      case "stats":
+        return runStats(context);
       case "jobs":
         return await runJobs(context);
       case "submit":

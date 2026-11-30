@@ -60,6 +60,11 @@ export const MIGRATIONS: readonly Migration[] = [
     name: "turn_events",
     sql: readFileSync(new URL("../../migrations/0007_turn_events.sql", import.meta.url), "utf8"),
   },
+  {
+    version: 8,
+    name: "search_events",
+    sql: readFileSync(new URL("../../migrations/0008_search_events.sql", import.meta.url), "utf8"),
+  },
 ];
 
 /**

@@ -1,5 +1,6 @@
 import type { Freshness, FreshnessBrief } from "@vestigio/core";
 import type { ProjectIdentity } from "@vestigio/core/project";
+import type { SearchStats } from "@vestigio/core/observability";
 import type { LayeredSearchOutcome, MemoryReadOutcome } from "@vestigio/core/retrieval";
 
 function clip(text: string, max: number): string {
@@ -217,4 +218,29 @@ export function formatReassignmentHuman(report: import("@vestigio/core/storage")
   }
   const count = report.memory_ids.length;
   return `moved ${count} ${count === 1 ? "memory" : "memories"} (${parts.join(", ")}) from ${report.from} to ${report.to}\n`;
+}
+
+/**
+ * The search report: volume, the zero-cost hit rate, read-through and per-call
+ * cost. Every rate prints its denominator, and a rate with no calls prints
+ * "n/a" rather than 0%, so "nothing ran" cannot read as "everything missed".
+ */
+export function formatSearchStatsHuman(
+  stats: SearchStats,
+  context: { project_id: string | null; since: string },
+): string {
+  const rate = (value: number | null): string => (value === null ? "n/a" : `${(value * 100).toFixed(1)}%`);
+  const per = (value: number | null, unit: string): string => (value === null ? "n/a" : `${round(value)} ${unit}`);
+  const lines = [
+    `search report: ${context.project_id ?? "all projects"} since ${context.since}`,
+    `calls: ${stats.calls}  non-empty: ${stats.non_empty}/${stats.calls} (${rate(stats.non_empty_rate)})  cards: ${stats.cards}  read: ${stats.read_cards}/${stats.cards} (${rate(stats.read_rate)})`,
+    `model calls: ${stats.model_calls} (${per(stats.model_calls_per_call, "per call")})  elapsed: ${per(stats.elapsed_ms_per_call, "ms/call")}  bytes: ${per(stats.bytes_per_call, "B/call")}`,
+  ];
+  for (const tool of stats.by_tool) {
+    lines.push(`  ${tool.tool}: ${tool.calls} calls, ${tool.non_empty} non-empty`);
+  }
+  if (stats.by_tool.length === 0) {
+    lines.push("  (no calls recorded in this window)");
+  }
+  return `${lines.join("\n")}\n`;
 }

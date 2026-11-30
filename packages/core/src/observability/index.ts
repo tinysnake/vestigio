@@ -36,6 +36,8 @@ export type {
 } from "./records.js";
 export { validateObsRecord } from "./validate.js";
 export type { ObsRecordParse } from "./validate.js";
+export { readSearchStats } from "./search-stats.js";
+export type { SearchStats, SearchToolShare } from "./search-stats.js";
 export {
 	createModelInvocationRecorder,
 	modelLogFromEnv,

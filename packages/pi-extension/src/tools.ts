@@ -46,6 +46,7 @@ export function registerMemoryTools(pi: ExtensionAPI, state: VestigioState): voi
 			const projectId = state.projectId(ctx.cwd);
 			const inputId = `tool:${toolCallId}`;
 			const at = nowIso();
+			const startedAt = Date.now();
 			const wantHistory = params.include_history !== false;
 			const history = wantHistory ? await state.historyPort() : null;
 			const outcome = await layeredSearch({
@@ -93,6 +94,22 @@ export function registerMemoryTools(pi: ExtensionAPI, state: VestigioState): voi
 				memory_ids: outcome.result.cards.map((card) => card.memory_id),
 				detail: `cards=${outcome.result.cards.length} hits=${recorded}`,
 			});
+			recordSearchCall({
+				state,
+				store,
+				project_id: projectId,
+				session_id: state.currentSessionId,
+				input_id: inputId,
+				tool: "search",
+				query: params.query,
+				status: outcome.result.status,
+				cards: outcome.result.cards,
+				layers: outcome.layers,
+				bytes: outcome.measured.result_bytes,
+				elapsed_ms: Date.now() - startedAt,
+				model_calls: 0,
+				at,
+			});
 			return {
 				content: [{ type: "text", text: renderSearch(params.query, projectId, outcome, note) }],
 				details: {
@@ -126,6 +143,7 @@ export function registerMemoryTools(pi: ExtensionAPI, state: VestigioState): voi
 			const projectId = state.projectId(ctx.cwd);
 			const inputId = `tool:${toolCallId}`;
 			const at = nowIso();
+			const startedAt = Date.now();
 			const model = state.modelPort();
 			const modelNote = model === null ? state.modelSkipReason() : null;
 			const wantHistory = params.include_history !== false;
@@ -193,6 +211,22 @@ export function registerMemoryTools(pi: ExtensionAPI, state: VestigioState): voi
 				query_chars: Array.from(params.question).length,
 				memory_ids: outcome.result.cards.map((card) => card.memory_id),
 				detail: `calls=${outcome.measured.model_calls} degraded=${outcome.measured.degraded} hits=${recorded}`,
+			});
+			recordSearchCall({
+				state,
+				store,
+				project_id: projectId,
+				session_id: state.currentSessionId,
+				input_id: inputId,
+				tool: "resolve",
+				query: params.question,
+				status: outcome.result.status,
+				cards: outcome.result.cards,
+				layers: outcome.layers,
+				bytes: null,
+				elapsed_ms: Date.now() - startedAt,
+				model_calls: outcome.measured.model_calls,
+				at,
 			});
 			// A resolve that saved has a memory the store cannot search yet. Publish
 			// it here, inside this tool call's deadline, instead of leaving the agent
@@ -297,6 +331,17 @@ export function registerMemoryTools(pi: ExtensionAPI, state: VestigioState): voi
 						ts: at,
 						kind: "error",
 						status: "read_access_failed",
+						session_id: state.currentSessionId,
+						error: errorText(error),
+					});
+				}
+				try {
+					store.recordSearchRead({ session_id: state.currentSessionId, memory_id: ids.memoryId, at });
+				} catch (error) {
+					state.writeDecision({
+						ts: at,
+						kind: "error",
+						status: "search_read_failed",
 						session_id: state.currentSessionId,
 						error: errorText(error),
 					});
@@ -807,4 +852,66 @@ export function renderRead(
 		lines.push(`sources: ${result.evidence.map((ref) => `${ref.provider}/${ref.source_instance}`).join(", ")}`);
 	}
 	return lines.join("\n");
+}
+
+/**
+ * Record one call in `search_events`, including the calls that found nothing.
+ *
+ * The table is the hit rate's denominator: before it, a zero-card search left a
+ * per-session decision log line and nothing a SQL report could divide by. A
+ * failure here is telemetry loss, never a failed search, so it is logged to the
+ * decision log and the tool still answers from the cards it already has.
+ */
+function recordSearchCall(input: {
+	state: VestigioState;
+	store: MemoryStore;
+	project_id: string;
+	session_id: string;
+	input_id: string;
+	tool: "search" | "resolve";
+	query: string;
+	status: string;
+	cards: readonly { memory_id: string }[];
+	layers: readonly { layer: string; candidates: number; emitted: number }[];
+	bytes: number | null;
+	elapsed_ms: number | null;
+	model_calls: number;
+	at: string;
+}): void {
+	const layerOf = (name: string) => input.layers.find((layer) => layer.layer === name);
+	const active = layerOf("active");
+	const archived = layerOf("archived");
+	const history = layerOf("history");
+	try {
+		input.store.recordSearchEvent({
+			event_id: `${input.session_id}:${input.input_id}`,
+			project_id: input.project_id,
+			session_id: input.session_id,
+			input_id: input.input_id,
+			tool: input.tool,
+			query: input.query,
+			status: input.status,
+			cards: input.cards.length,
+			card_ids: input.cards.map((card) => card.memory_id),
+			active_candidates: active?.candidates ?? 0,
+			active_emitted: active?.emitted ?? 0,
+			archived_candidates: archived?.candidates ?? 0,
+			archived_emitted: archived?.emitted ?? 0,
+			history_candidates: history?.candidates ?? 0,
+			history_emitted: history?.emitted ?? 0,
+			bytes: input.bytes,
+			elapsed_ms: input.elapsed_ms,
+			model_calls: input.model_calls,
+			origin: "live",
+			at: input.at,
+		});
+	} catch (error) {
+		input.state.writeDecision({
+			ts: input.at,
+			kind: "error",
+			status: "search_event_failed",
+			session_id: input.session_id,
+			error: errorText(error),
+		});
+	}
 }
