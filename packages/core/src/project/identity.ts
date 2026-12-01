@@ -357,18 +357,22 @@ export function repositoryWorktrees(
 }
 
 /**
- * How many directories one history search may cover. Each one costs a separate
- * index read (~134 ms warm, measured), and they run in sequence because the
- * index has a single writer, so this is what keeps an explicit history ask
- * inside a couple of seconds.
+ * The most directory names one history request may carry. This bounds the
+ * request, not the search: each directory costs a separate index read (~105 ms
+ * warm, 59.9 s cold) and they run in sequence, so the port reads them in
+ * priority order until its own deadline and reports the coverage it reached
+ * (`packages/source-obelisk/src/history-port.ts`). Truncating the set here
+ * instead dropped worktrees silently — and with them every session run in one.
  */
-export const MAX_HISTORY_PATHS = 12;
+export const MAX_HISTORY_PATHS = 512;
 
 /**
  * The history scope for a session running in `cwd` of the repository `projectId`:
- * the directory it runs in, the repository root, and the worktrees Git still
- * tracks, bounded and deduplicated. Sessions of a deleted worktree stay out of
- * reach — their path no longer exists to be listed.
+ * the directory it runs in, the repository root, and every worktree Git still
+ * tracks, deduplicated and in priority order. The set is not truncated: a
+ * repository may legitimately have fifty worktrees, and the search layer
+ * decides how far down the list it can afford to read. Sessions of a deleted
+ * worktree stay out of reach — their path no longer exists to be listed.
  */
 export function worktreeHistoryPaths(
 	projectId: string,
@@ -380,7 +384,7 @@ export function worktreeHistoryPaths(
 		if (!isAbsolute(path) || paths.includes(path)) continue;
 		paths.push(path);
 	}
-	return paths.slice(0, MAX_HISTORY_PATHS);
+	return paths;
 }
 
 /**

@@ -359,6 +359,13 @@ async function runHistoryLayer(input: {
     }
     layer.candidates = found.value.hits.length;
     layer.evidence = found.value.evidence;
+    // A scope wider than the source could read is a partial answer, and saying
+    // so is the difference between "nothing in this repository" and "nothing in
+    // the part of it I looked at". The caller can narrow the ask.
+    const coverage = found.value.coverage;
+    if (coverage !== undefined && coverage.searched < coverage.total) {
+      missing.push(`history:coverage:${coverage.searched}/${coverage.total} directories`);
+    }
     for (const hit of found.value.hits) {
       const outcome = accept({
         source_ref: hit.source_ref,

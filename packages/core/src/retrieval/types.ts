@@ -42,6 +42,12 @@ export type HistorySearchOutput = {
   /** `ids_only` on a fast search path that cannot resolve causal parents. */
   evidence: "ids_only" | "resolved";
   elapsed_ms: number;
+  /**
+   * Directories the port read versus the directories it was given. A search
+   * whose scope holds more directories than it can afford reports what it
+   * reached, so a short answer is never mistaken for an empty one.
+   */
+  coverage?: { searched: number; total: number } | undefined;
 };
 
 export type HistoryMessage = {
@@ -79,10 +85,12 @@ export type HistoryPort = {
     text: string;
     project_path: string;
     /**
-     * Every directory this repository's sessions may have run in: the checkout,
-     * the repository root and the worktrees Git still tracks. A source that can
-     * query them in one pass should; one that cannot answers per path and the
-     * port merges. Absent means just `project_path`.
+     * Every directory this repository's sessions may have run in, in priority
+     * order: the checkout, the repository root and every worktree Git still
+     * tracks. The list may be longer than a source can read inside one call; a
+     * port answers for what it reached and reports that on `coverage`. A source
+     * that can query them in one pass should; one that cannot answers per path
+     * and the port merges. Absent means just `project_path`.
      */
     project_paths?: readonly string[] | undefined;
     limit: number;

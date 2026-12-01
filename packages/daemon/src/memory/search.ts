@@ -9,7 +9,7 @@ import { ValidationError, splitMemoryUri, type MemoryUri } from "@vestigio/core"
 import { InjectionLedger, planInjection } from "@vestigio/core/hotspots";
 import type { MemoryRequest } from "@vestigio/core/requests";
 import { layeredSearch, readMemoryResult, type LayeredSearchInput } from "@vestigio/core/retrieval";
-import { withProjectAliases } from "@vestigio/core/project";
+import { MAX_HISTORY_PATHS, withProjectAliases } from "@vestigio/core/project";
 import { resolveMemory, searchWithRecovery } from "@vestigio/core/resolver";
 import {
   optionalAbsolutePaths,
@@ -69,10 +69,14 @@ function invalid(message: string): never {
  * session scopes memories by the repository root, but the index records the
  * directory the session ran in, and a repository spreads over its worktrees, so
  * the caller may name a set. The directory it ran in comes first.
+ *
+ * The set is passed through: how many of them a search can afford to read is a
+ * time question the history port answers, and a repository with fifty worktrees
+ * gets a partial answer with its coverage stated, not a rejected call.
  */
 function historyPaths(input: Record<string, unknown>, project_id: string): string[] {
   const single = optionalString(input, "project_path", 4096) ?? project_id;
-  const sent = optionalAbsolutePaths(input, "history_paths", 8) ?? [];
+  const sent = optionalAbsolutePaths(input, "history_paths", MAX_HISTORY_PATHS) ?? [];
   return sent.includes(single) ? sent : [single, ...sent];
 }
 
