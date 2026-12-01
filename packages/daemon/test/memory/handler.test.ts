@@ -405,6 +405,51 @@ test("a search reads the worktree set the extension sent, session directory firs
 	});
 });
 
+test("a search reads a worktree set wider than the old bound instead of rejecting it", async () => {
+	let requested: { project_path: string; project_paths?: readonly string[] | undefined } | null = null;
+	const history: HistoryPort = {
+		async probe() {
+			return { available: true, reason: null };
+		},
+		async search(input) {
+			requested = input;
+			return { ok: true, value: { hits: [], evidence: "resolved", elapsed_ms: 1 } };
+		},
+		async readByAnchor() {
+			return { ok: false, status: "failed", reason: "not used by search" };
+		},
+	};
+	// Fifty worktrees are a normal repository, not an invalid request: the port
+	// decides how many it can read and reports the coverage it reached.
+	const many = Array.from({ length: 50 }, (_, index) => `/repo-wt-${index}`);
+	await harness(async (_store, handler) => {
+		await call(handler, "search", {
+			op: "memory.search",
+			project_id: PROJECT,
+			project_path: "/repo-wt-7",
+			history_paths: many,
+			query: "部署 端口",
+			include_history: true,
+		});
+	}, { history });
+	expect(requested).toMatchObject({ project_paths: [...many, PROJECT] });
+});
+
+test("a search still rejects a path set no repository could have", async () => {
+	const absurd = Array.from({ length: 513 }, (_, index) => `/repo-wt-${index}`);
+	await harness(async (_store, handler) => {
+		await expect(
+			call(handler, "search", {
+				op: "memory.search",
+				project_id: PROJECT,
+				history_paths: absurd,
+				query: "部署",
+				include_history: true,
+			}),
+		).rejects.toThrow(/at most 512 paths/);
+	});
+});
+
 test("a search rejects a history path set that is not absolute", async () => {
 	await harness(async (_store, handler) => {
 		await expect(

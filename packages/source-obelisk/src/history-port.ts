@@ -1,6 +1,6 @@
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { HistoryHit, HistoryMessage, HistoryPort, HistoryResult } from "@vestigio/core/retrieval";
-import { MAX_HISTORY_PATHS } from "@vestigio/core/project";
 import { isObeliskError, isUnavailable } from "./errors.js";
 import { INDEX_RELATIVE_PATH } from "./pinned.js";
 import { ObeliskSource, type ObeliskSourceOptions } from "./source.js";
@@ -24,6 +24,12 @@ export type ObeliskHistoryOptions = {
   readonly cli_path?: string | undefined;
   readonly source_instance?: string | undefined;
   readonly timeout_ms?: number | undefined;
+  /**
+   * Wall-clock allowance for one search over the directory set. Each directory
+   * is a separate index read, so a repository with many worktrees needs a
+   * stopping point that is time, not a count nobody can justify. Default 15 s.
+   */
+  readonly search_budget_ms?: number | undefined;
 };
 
 function failureOf(error: unknown): HistoryResult<never> {
@@ -95,6 +101,41 @@ function echoesQuery(text: string, query: string): boolean {
 /** The most messages one history read may ask the index for. */
 const MAX_FETCH_LIMIT = 100;
 
+/**
+ * How long one search may spend walking the directory set. Measured on the
+ * user's 5.9 GB index: ~1.2 s per directory warm (and ~5 s when the first read
+ * pays an index refresh), against ~105 ms per directory on the small eval
+ * corpora. Fifteen seconds covers a repository of thirteen worktrees outright
+ * (measured 12.5 s) and lets a fifty-worktree one answer from its most active
+ * directories, stating the coverage it reached. A count would not: the same
+ * count is generous on one machine and unusable on the next.
+ */
+const DEFAULT_SEARCH_BUDGET_MS = 15_000;
+
+/** When the directory was last written; missing or unreadable sorts last. */
+function modifiedAt(path: string): number {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return Number.NEGATIVE_INFINITY;
+  }
+}
+
+/**
+ * The directory the session runs in first, then the rest by how recently they
+ * changed. The caller already ordered the set by priority (checkout, repository
+ * root, every worktree Git reports) and that order stays the tie-break, so a
+ * set whose directories cannot be inspected is searched in the order given.
+ */
+export function orderHistoryPaths(paths: readonly string[]): string[] {
+  const [first, ...rest] = paths;
+  if (first === undefined) return [];
+  const ranked = rest
+    .map((path, index) => ({ path, index, at: modifiedAt(path) }))
+    .sort((left, right) => (left.at === right.at ? left.index - right.index : right.at - left.at));
+  return [first, ...ranked.map((entry) => entry.path)];
+}
+
 export function createObeliskHistoryPort(options: ObeliskHistoryOptions): HistoryPort {
   const adapterOptions: ObeliskSourceOptions = {
     home: options.home,
@@ -118,7 +159,9 @@ export function createObeliskHistoryPort(options: ObeliskHistoryOptions): Histor
     },
 
     async search(input) {
-      const paths = (input.project_paths ?? [input.project_path]).slice(0, MAX_HISTORY_PATHS);
+      const paths = orderHistoryPaths(input.project_paths ?? [input.project_path]);
+      const deadline = Date.now() + (options.search_budget_ms ?? DEFAULT_SEARCH_BUDGET_MS);
+      const searched = new Set<string>();
       // Over-fetch: a message that only repeats the question is dropped below,
       // and a dropped hit must not leave a shorter answer than the caller asked
       // for. The bound keeps one call from turning into a page of context.
@@ -129,12 +172,19 @@ export function createObeliskHistoryPort(options: ObeliskHistoryOptions): Histor
       // serialize on its lock. On a large index that means minutes, not
       // milliseconds (measured on a 5.9 GB index: four concurrent searches
       // outlived a 180 s timeout, while a warm sequential read costs ~105 ms).
+      // The deadline is what ends the walk when the repository has more
+      // directories than one call can afford.
       const readAll = async (text: string) => {
         const answered: (readonly SearchHit[])[] = [];
         const failures: unknown[] = [];
         let every_path_resolved = true;
         let spent_ms = 0;
         for (const project_path of paths) {
+          // The first directory is always read: an answer of "no matches" from
+          // a deadline that expired before the call started would describe a
+          // scope this search never looked at.
+          if (searched.size > 0 && Date.now() >= deadline) break;
+          searched.add(project_path);
           try {
             const found = await source.search({ text, project_path, limit: fetchLimit });
             answered.push(found.hits);
@@ -198,6 +248,7 @@ export function createObeliskHistoryPort(options: ObeliskHistoryOptions): Histor
             hits: hits.slice(0, input.limit).map(toHistoryHit),
             evidence: pass.every_path_resolved ? "resolved" : "ids_only",
             elapsed_ms: pass.spent_ms,
+            coverage: { searched: searched.size, total: paths.length },
           },
         };
       } catch (error) {

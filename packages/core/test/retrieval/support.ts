@@ -100,6 +100,8 @@ export type FakeHistoryOptions = {
   reason?: string | null;
   hits?: HistoryHit[];
   evidence?: HistorySearchOutput["evidence"];
+  /** Directories read versus directories given, as a partial-coverage source reports them. */
+  coverage?: HistorySearchOutput["coverage"];
   messages?: HistoryMessage[];
   /** What a `timeline` read returns, i.e. the replies after the anchor. */
   timeline_messages?: HistoryMessage[];
@@ -162,6 +164,7 @@ export function makeHistoryPort(options: FakeHistoryOptions = {}): FakeHistory {
           hits: options.hits ?? [],
           evidence: options.evidence ?? "resolved",
           elapsed_ms: 1,
+          ...(options.coverage === undefined ? {} : { coverage: options.coverage }),
         },
       };
     },

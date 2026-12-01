@@ -64,7 +64,7 @@ describe("search — the question first, its subject terms only when the page is
 
     expect(result.ok && result.value.hits).toHaveLength(2);
     // The adapter already asks each bare term as a prefix (`query.ts`), so the
-    // question reaches the CLI as an AND of prefixes.
+    // question reaches the CLI as an AND of prefixes, once per directory.
     expect(asked().map((read) => read.text)).toEqual(["vestigio* 记忆* 检索*", "vestigio* 记忆* 检索*"]);
     expect(asked().map((read) => read.path)).toEqual(["/repo", "/repo-wt"]);
   });

@@ -205,6 +205,24 @@ describe("history layer: degraded sources", () => {
     expect(history?.reason).toBe("history_port_missing");
     expect(outcome.result.missing).toContain("history:port_missing");
   });
+
+  it("reports how much of a wide directory set the source reached", async () => {
+    const store = newStore();
+    seedMemory(store, { memory_id: "mem-port", nav_text: "端口约定：8787。" });
+    const fake = makeHistoryPort({ hits: [], coverage: { searched: 3, total: 50 } });
+
+    const outcome = await layeredSearch({
+      store,
+      query: "端口",
+      scope: { kind: "project", project_id: PROJECT_A, history_paths: ["/repo-wt-1", "/repo-wt-2"] },
+      include_history: true,
+      history: fake.port,
+    });
+
+    // An empty answer over part of a repository must not read as empty over all
+    // of it: the caller narrows the ask when it sees the coverage.
+    expect(outcome.result.missing).toContain("history:coverage:3/50 directories");
+  });
 });
 
 describe("history layer: byte ceiling and the one bounded read", () => {

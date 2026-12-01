@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parseMemory } from "../../src/contracts/index.js";
 import type { GitRunner } from "../../src/project/identity.js";
 import {
-  MAX_HISTORY_PATHS,
   ProjectSettingsError,
   describeProjectIdentity,
   gitRepositoryRoot,
@@ -566,11 +565,12 @@ describe("worktreeHistoryPaths", () => {
     expect(worktreeHistoryPaths("/repo", "/repo/sub", () => null)).toEqual(["/repo/sub", "/repo"]);
   });
 
-  it("bounds the set so one search cannot start an unbounded number of index reads", () => {
+  it("keeps every worktree: the search layer decides how far it can read", () => {
     const many = Array.from({ length: 20 }, (_, index) => `/repo-wt-${index}`);
     const paths = worktreeHistoryPaths("/repo", "/cwd", worktreeGit(["/repo", ...many]));
-    expect(paths).toHaveLength(MAX_HISTORY_PATHS);
+    expect(paths).toHaveLength(1 + 1 + many.length);
     expect(paths[0]).toBe("/cwd");
+    expect(paths).toContain("/repo-wt-19");
   });
 
   it("keeps only absolute, distinct paths", () => {
