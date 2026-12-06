@@ -188,6 +188,23 @@ describe("model.agents", () => {
 	});
 });
 
+describe("enabled", () => {
+	it("maps the file switch to the variable every reader accepts", () => {
+		expect(configToEnv({ enabled: false })).toEqual({ VESTIGIO_ENABLED: "0" });
+		expect(configToEnv({ enabled: true })).toEqual({ VESTIGIO_ENABLED: "1" });
+	});
+
+	it("rejects a value that is not a boolean", () => {
+		expect(() => loadConfigFile({}, { home: tempHome({ enabled: "no" }) })).toThrow(/enabled/);
+	});
+
+	it("lets an explicit variable win and is not a default", () => {
+		const home = tempHome({ enabled: true });
+		expect(resolveEnv({ VESTIGIO_ENABLED: "0" }, { home }).VESTIGIO_ENABLED).toBe("0");
+		expect("enabled" in CONFIG_DEFAULTS).toBe(false);
+	});
+});
+
 describe("logging.activity", () => {
 	it("defaults off and reaches the environment as a flag", () => {
 		expect(loadConfigFile({}, { home: tempHome() })).toBeNull();

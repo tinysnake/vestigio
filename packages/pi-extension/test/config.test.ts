@@ -4,19 +4,20 @@ import { VESTIGIO_DEFAULTS, readConfig } from "../src/config.js";
 describe("readConfig", () => {
 	it("is inert without VESTIGIO_STORE", () => {
 		const config = readConfig({});
-		expect(config.enabled).toBe(false);
+		expect(config.store_configured).toBe(false);
+		expect(config.global_enabled).toBe(true);
 		expect(config.store_path).toBeNull();
 		expect(config.project_id).toBeNull();
 	});
 
 	it("ignores a blank store path instead of opening something", () => {
 		const config = readConfig({ VESTIGIO_STORE: "   " });
-		expect(config.enabled).toBe(false);
+		expect(config.store_configured).toBe(false);
 	});
 
 	it("uses the contract defaults for every knob", () => {
 		const config = readConfig({ VESTIGIO_STORE: "/tmp/memory.sqlite" });
-		expect(config.enabled).toBe(true);
+		expect(config.store_configured).toBe(true);
 		expect(config.store_path).toBe("/tmp/memory.sqlite");
 		expect(config.budget_bytes).toBe(VESTIGIO_DEFAULTS.budget_bytes);
 		expect(config.max_memories).toBe(VESTIGIO_DEFAULTS.max_memories);
@@ -31,6 +32,13 @@ describe("readConfig", () => {
 		expect(readConfig({ VESTIGIO_STORE: "/tmp/memory.sqlite", VESTIGIO_ACTIVITY: "on" }).activity_panel).toBe(true);
 		expect(readConfig({ VESTIGIO_STORE: "/tmp/memory.sqlite", VESTIGIO_ACTIVITY: "0" }).activity_panel).toBe(false);
 		expect(readConfig({ VESTIGIO_STORE: "/tmp/memory.sqlite", VESTIGIO_ACTIVITY: "maybe" }).activity_panel).toBe(false);
+	});
+
+	it("reads the global memory switch and falls back to on", () => {
+		expect(readConfig({ VESTIGIO_STORE: "/tmp/memory.sqlite" }).global_enabled).toBe(true);
+		expect(readConfig({ VESTIGIO_ENABLED: "0" }).global_enabled).toBe(false);
+		expect(readConfig({ VESTIGIO_ENABLED: "off" }).global_enabled).toBe(false);
+		expect(readConfig({ VESTIGIO_ENABLED: "maybe" }).global_enabled).toBe(true);
 	});
 
 	it("honours overrides", () => {

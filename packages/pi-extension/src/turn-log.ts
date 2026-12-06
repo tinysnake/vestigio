@@ -21,6 +21,8 @@ export function turnOutcome(reason: string | null, hostCommand: boolean): TurnOu
 		case "no_match":
 		case null:
 			return "no_match";
+		case "memory_disabled":
+			return "disabled";
 		case "all_deduped":
 		case "over_budget":
 		case "timeout":

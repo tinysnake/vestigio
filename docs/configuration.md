@@ -21,11 +21,30 @@ From highest to lowest:
 
 A variable that is already set stays set. The file only fills variables that are unset or empty.
 
+For the pi extension's memory, a project `.vestigio.json` outranks both the environment and the config file. The next section covers that switch.
+
+## The project switch
+
+A repository can carry its own memory switch in a `.vestigio.json` file. The pi extension reads the nearest file from the session's working directory up to the repository root, and the walk stops at the repository root. Outside a repository, it checks only the working directory.
+
+```json
+{
+  "enabled": false
+}
+```
+
+The project file overrides the global `enabled` key and `VESTIGIO_ENABLED` in both directions. A file without an `enabled` key leaves the global value in force. The file may be local or committed; the code does not care.
+
+An unknown key, invalid JSON, a non-boolean `enabled`, or a file that cannot be read turns extension memory off and reports the file to the agent. The CLI and the MCP adapter ignore the switch and keep working.
+
+The extension reads the project switch file on every turn, so a change applies without a restart.
+
 ## Full example
 
 ```json
 {
   "version": 1,
+  "enabled": true,
   "store": "~/.vestigio/store.sqlite",
   "model": {
     "base_url": "http://127.0.0.1:11434/v1",
@@ -63,6 +82,10 @@ An unknown key at any level is an error, not a warning. `version` must be `1`.
 ### `version`
 
 Optional. The only accepted value is `1`.
+
+### `enabled`
+
+The global memory switch. `true` keeps agent memory on and `false` turns it off. The default is `true`. `VESTIGIO_ENABLED` overrides this key, and a project `.vestigio.json` overrides both.
 
 ### `store`
 
@@ -130,6 +153,7 @@ The environment form is `VESTIGIO_MODEL_<AGENT>_ID` and `VESTIGIO_MODEL_<AGENT>_
 | Variable | Sets |
 | --- | --- |
 | `VESTIGIO_CONFIG` | Path to the config file. |
+| `VESTIGIO_ENABLED` | `enabled`. Use `1` or `0`. |
 | `VESTIGIO_STORE` | `store`. |
 | `VESTIGIO_MODEL_BASE_URL` | `model.base_url`. |
 | `VESTIGIO_MODEL_ID` | `model.id`. |

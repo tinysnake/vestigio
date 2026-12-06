@@ -110,8 +110,9 @@ function fixture() {
 	db.exec("INSERT INTO store_meta (id, store_id) VALUES (1, 'fixture-store')");
 	db.exec("INSERT INTO schema_migrations (version, name) VALUES (1, 'initial'), (7, 'turn_events')");
 
-	// Six turns: two delivered, one host command (dropped from the divisor), one
-	// over_budget, two no_match. Four belong to p-a, two to p-b.
+	// Seven turns: two delivered, one host command and one disabled turn (both
+	// dropped from the divisor), one over_budget, two no_match. Four belong to
+	// p-a, three to p-b.
 	const turns = [
 		["in-1", "p-a", "delivered", "2026-11-24T06:50:00.000Z"],
 		["in-2", "p-a", "delivered", "2026-11-24T06:51:00.000Z"],
@@ -119,6 +120,7 @@ function fixture() {
 		["in-4", "p-a", "over_budget", "2026-11-24T06:53:00.000Z"],
 		["in-5", "p-b", "host_command", "2026-11-24T06:54:00.000Z"],
 		["in-6", "p-b", "no_match", "2026-11-24T06:55:00.000Z"],
+		["in-7", "p-b", "disabled", "2026-11-24T06:56:00.000Z"],
 	];
 	const insertTurn = db.prepare("INSERT INTO turn_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 	for (const turn of turns) insertTurn.run(...TURN(...turn));
@@ -244,9 +246,10 @@ test("the four record streams and the store tables feed all six items", () => {
 	assert.equal(report.main_agent.duration_ms_mean, 750);
 
 	// 5) injection — both denominators
-	assert.equal(report.injection.turns.total, 6);
-	assert.deepEqual(report.injection.turns.by_outcome, { delivered: 2, no_match: 2, over_budget: 1, host_command: 1 });
-	assert.equal(report.injection.turns.denominator, 5, "host_command leaves the divisor");
+	assert.equal(report.injection.turns.total, 7);
+	assert.deepEqual(report.injection.turns.by_outcome, { delivered: 2, no_match: 2, over_budget: 1, host_command: 1, disabled: 1 });
+	assert.equal(report.injection.turns.denominator, 5, "host_command and disabled leave the divisor");
+	assert.equal(report.injection.turns.disabled, 1);
 	assert.equal(report.injection.delivered, 2);
 	assert.equal(report.injection.probability, 0.4);
 	assert.equal(report.injection.receipts, 3);
@@ -301,7 +304,7 @@ test("--since narrows the streams and the timestamped tables", () => {
 	assert.equal(report.run_summary.count, 1);
 	assert.equal(report.run_summary.latest[0].run_id, "run-1");
 	assert.equal(report.main_agent.runs, 1);
-	assert.equal(report.injection.turns.total, 6, "every fixture turn is after 06:45");
+	assert.equal(report.injection.turns.total, 7, "every fixture turn is after 06:45");
 	assert.ok(report.notes.some((line) => line.includes("不受 --since 影响")));
 	assert.equal(report.main_agent.duration_ms, 1000);
 });

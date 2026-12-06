@@ -63,6 +63,7 @@ node --import ./hook.mjs ./seed.mjs <store.sqlite> <project_id> <perf_project_id
 | Scenario | Assertion |
 | --- | --- |
 | `new_session` | block injected at the tail of the user message; no medium body, no cross-project content; system prompt unchanged; repeat turn injects nothing; exactly one block per session |
+| `switch_off` | project `.vestigio.json` off and global `VESTIGIO_ENABLED=0` each send no block and log `memory_disabled` |
 | `continue` | resumed session (`--continue`) does not re-inject |
 | `compaction` | post-compaction turn does not re-inject |
 | `prompt-template` | template expansion intact, no block, decision reason `slash_command` |

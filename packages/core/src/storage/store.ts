@@ -286,6 +286,7 @@ export type TurnOutcome =
   | "over_budget"
   | "timeout"
   | "host_command"
+  | "disabled"
   | "store_unavailable"
   | "store_error";
 

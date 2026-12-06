@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,6 +12,7 @@ import {
   projectAliases,
   repositoryWorktrees,
   resolveProjectId,
+  resolveProjectMemorySwitch,
   scopeHistoryPaths,
   scopeProjectIds,
   withProjectAliases,
@@ -308,6 +309,104 @@ describe("settings discovery", () => {
     writeSettings(plain, { project: "self" });
     expect(resolveProjectId(plain, () => null)).toBe(plain);
     expect(describeProjectIdentity(plain, () => null).source).toBe("settings");
+  });
+});
+
+describe("project memory switch", () => {
+  function writeSwitch(dir: string, contents: unknown): string {
+    const file = join(dir, ".vestigio.json");
+    writeFileSync(file, typeof contents === "string" ? contents : JSON.stringify(contents));
+    return file;
+  }
+
+  it("prefers the nearest switch file", () => {
+    const fixture = repoFixture();
+    writeSwitch(fixture.root, { enabled: false });
+    const file = writeSwitch(fixture.nested, { enabled: true });
+    expect(resolveProjectMemorySwitch(fixture.nested, false, fixture.git)).toEqual({
+      enabled: true,
+      source: "project",
+      file,
+      error: null,
+    });
+  });
+
+  it("stops at the repository root", () => {
+    const fixture = repoFixture();
+    writeSwitch(fixture.parent, { enabled: false });
+    expect(resolveProjectMemorySwitch(fixture.nested, true, fixture.git)).toEqual({
+      enabled: true,
+      source: "global",
+      file: null,
+      error: null,
+    });
+  });
+
+  it("falls back to global when the file has no enabled key", () => {
+    const fixture = repoFixture();
+    const file = writeSwitch(fixture.root, {});
+    expect(resolveProjectMemorySwitch(fixture.nested, false, fixture.git)).toEqual({
+      enabled: false,
+      source: "global",
+      file,
+      error: null,
+    });
+  });
+
+  it("lets the project layer win over global in both directions", () => {
+    const fixture = repoFixture();
+    const file = writeSwitch(fixture.root, { enabled: true });
+    expect(resolveProjectMemorySwitch(fixture.nested, false, fixture.git)).toMatchObject({
+      enabled: true,
+      source: "project",
+      file,
+    });
+    writeSwitch(fixture.root, { enabled: false });
+    expect(resolveProjectMemorySwitch(fixture.nested, true, fixture.git)).toMatchObject({
+      enabled: false,
+      source: "project",
+      file,
+    });
+  });
+
+  const invalid: [string, unknown][] = [
+    ["invalid JSON", "{ not json"],
+    ["a value that is not an object", 42],
+    ["an array", []],
+    ["a non-boolean enabled", { enabled: "yes" }],
+    ["an unknown key", { enabled: true, scope: "repo" }],
+  ];
+  for (const [problem, contents] of invalid) {
+    it(`turns memory off on ${problem}`, () => {
+      const fixture = repoFixture();
+      const file = writeSwitch(fixture.root, contents);
+      const decision = resolveProjectMemorySwitch(fixture.nested, true, fixture.git);
+      expect(decision.enabled).toBe(false);
+      expect(decision.source).toBe("project");
+      expect(decision.file).toBe(file);
+      expect(decision.error).toContain(file);
+    });
+  }
+
+  it("turns memory off when the switch file cannot be read", () => {
+    const fixture = repoFixture();
+    const file = writeSwitch(fixture.root, { enabled: true });
+    chmodSync(file, 0o000);
+    const decision = resolveProjectMemorySwitch(fixture.nested, true, fixture.git);
+    expect(decision.enabled).toBe(false);
+    expect(decision.source).toBe("project");
+    expect(decision.file).toBe(file);
+    expect(decision.error).toContain("cannot read the file");
+  });
+
+  it("checks only the directory itself outside a repository", () => {
+    const parent = tempDir("vestigio-switch-");
+    const plain = join(parent, "plain");
+    mkdirSync(plain);
+    writeSwitch(parent, { enabled: false });
+    expect(resolveProjectMemorySwitch(plain, true, () => null).enabled).toBe(true);
+    writeSwitch(plain, { enabled: false });
+    expect(resolveProjectMemorySwitch(plain, true, () => null)).toMatchObject({ enabled: false, source: "project" });
   });
 });
 

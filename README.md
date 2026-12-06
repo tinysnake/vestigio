@@ -60,6 +60,8 @@ The extension, the CLI, the daemon and the MCP adapter all read `~/.vestigio/con
 
 `store` is the only required setting. Without it the extension stays inert. `VESTIGIO_STORE` sets it from the environment and `VESTIGIO_CONFIG` points at a different file. See [docs/configuration.md](docs/configuration.md) for `retrieval`, `history`, `logging`, per-agent models and every environment variable.
 
+Set `enabled` to `false` to turn extension memory off. A `.vestigio.json` in the project working tree carries the same key and overrides the global value in both directions. The CLI and the MCP adapter ignore the switch.
+
 ## Use
 
 Inside pi, the extension adds a memory reminder to the system prompt and registers six tools.
