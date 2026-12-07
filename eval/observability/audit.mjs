@@ -466,7 +466,8 @@ const turnsByOutcome = Object.fromEntries(turnRows.map((row) => [String(row.outc
 const turnTotal = Object.values(turnsByOutcome).reduce((total, count) => total + count, 0);
 const delivered = turnsByOutcome["delivered"] ?? 0;
 const hostCommand = turnsByOutcome["host_command"] ?? 0;
-const denominator = turnTotal - hostCommand;
+const disabled = turnsByOutcome["disabled"] ?? 0;
+const denominator = turnTotal - hostCommand - disabled;
 
 const usageScope = conditionsOf({ extra: [["kind = ?", "hit"]], at: "at" });
 const usageRows = tableRows("usage_events", "channel, COUNT(*) AS n", `${usageScope.sql} GROUP BY channel`, usageScope.params) ?? [];
@@ -487,7 +488,7 @@ if (filtered) {
 }
 
 const injection = {
-	turns: { total: turnTotal, by_outcome: turnsByOutcome, host_command: hostCommand, denominator },
+	turns: { total: turnTotal, by_outcome: turnsByOutcome, host_command: hostCommand, disabled, denominator },
 	delivered,
 	probability: denominator === 0 ? null : delivered / denominator,
 	receipts,
@@ -704,7 +705,7 @@ function printHuman() {
 		.sort((left, right) => right[1] - left[1])
 		.map(([outcome, count]) => `${outcome} ${count}`)
 		.join(" · ");
-	lines.push(`   turn 行 ${turnTotal}${outcomes === "" ? "" : `（${outcomes}）`} · 分母 ${denominator}（去掉 host_command ${hostCommand}）`);
+	lines.push(`   turn 行 ${turnTotal}${outcomes === "" ? "" : `（${outcomes}）`} · 分母 ${denominator}（去掉 host_command ${hostCommand}、disabled ${disabled}）`);
 	lines.push(
 		`   注入概率 ${delivered}/${denominator} = ${percent(injection.probability)} · 旧口径（全店累计）${receiptInputs}/${activitySeq} = ${percent(injection.activity_probability)} · 差 ${injection.delta === null ? "—" : `${(injection.delta * 100).toFixed(1)} pt`}`,
 	);

@@ -34,6 +34,11 @@ export type StateDeps = {
 	create_history?: () => HistoryPort;
 };
 
+/** The session directory, falling back to this process's cwd. */
+export function sessionCwd(ctx: { cwd?: string } | null | undefined): string {
+	return typeof ctx?.cwd === "string" && ctx.cwd.length > 0 ? ctx.cwd : process.cwd();
+}
+
 export function sessionProjectId(config: VestigioConfig, dir: string): string {
 	return resolveProjectId(config.project_id ?? dir);
 }

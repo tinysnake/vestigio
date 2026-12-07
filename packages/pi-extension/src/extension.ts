@@ -1,9 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { ProjectSettingsError } from "@vestigio/core/project";
+import { ProjectSettingsError, resolveProjectMemorySwitch } from "@vestigio/core/project";
 import { readConfig } from "./config.js";
 import { applyConfigToEnv, resolveEnv } from "@vestigio/config";
 import { connectPi } from "./daemon-adapter.js";
-import { sessionProjectId } from "./state.js";
+import { sessionCwd, sessionProjectId } from "./state.js";
 
 export const STALE_MAINTENANCE_INSTRUCTIONS = [
 	"Vestigio memory maintenance:",
@@ -36,18 +36,29 @@ export const PROJECT_SETTINGS_INSTRUCTIONS = (problem: string): string => [
 	"- Do not substitute a different project id; report the settings file to the operator.",
 ].join("\n");
 
+export const PROJECT_SWITCH_INSTRUCTIONS = (problem: string): string => [
+	"Vestigio memory:",
+	`- Memory is disabled because the project switch file is invalid: ${problem}`,
+	"- Fix or remove the file to turn memory back on.",
+].join("\n");
+
 export default function vestigio(pi: ExtensionAPI): void {
 	// The recorders read their switches from `process.env`, so the file has to
 	// reach it here: this process writes its own model log, and the daemon it may
 	// spawn inherits the same variables.
 	applyConfigToEnv();
 	const config = readConfig(resolveEnv());
-	if (!config.enabled) return;
+	if (!config.store_configured) return;
 
 	if (config.store_path === null) return;
 	connectPi(pi, config, config.store_path);
 	pi.on("before_agent_start", (event, ctx) => {
-		const cwd = typeof ctx?.cwd === "string" && ctx.cwd.length > 0 ? ctx.cwd : process.cwd();
+		const cwd = sessionCwd(ctx);
+		const memory = resolveProjectMemorySwitch(cwd, config.global_enabled);
+		if (memory.error !== null) {
+			return { systemPrompt: `${event.systemPrompt}\n\n${PROJECT_SWITCH_INSTRUCTIONS(memory.error)}` };
+		}
+		if (!memory.enabled) return { systemPrompt: event.systemPrompt };
 		let project: string;
 		try {
 			project = PROJECT_ID_INSTRUCTIONS(sessionProjectId(config, cwd));

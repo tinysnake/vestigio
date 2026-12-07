@@ -39,6 +39,7 @@ export const MODEL_ID_ENV = "VESTIGIO_MODEL_ID";
 export const MODEL_API_KEY_ENV = "VESTIGIO_MODEL_API_KEY";
 export const MODEL_THINKING_ENV = "VESTIGIO_MODEL_THINKING";
 export const ACTIVITY_ENV = "VESTIGIO_ACTIVITY";
+export const ENABLED_ENV = "VESTIGIO_ENABLED";
 
 export type VestigioEnv = Record<string, string | undefined>;
 
@@ -62,7 +63,9 @@ export type VestigioConfig = {
 	readonly model_thinking: ModelThinking;
 	/** Per-agent model choices from the config file or `VESTIGIO_MODEL_<AGENT>_*`. */
 	readonly agent_models: Partial<Record<AgentName, AgentModelSettings>>;
-	readonly enabled: boolean;
+	/** The global memory switch; a project `.vestigio.json` overrides it. */
+	readonly global_enabled: boolean;
+	readonly store_configured: boolean;
 };
 
 /** The one configured backend from the plan (§10); no automatic upgrade. */
@@ -99,7 +102,8 @@ export function readConfig(env: VestigioEnv = process.env): VestigioConfig {
 		model_api_key: strOrNull(env[MODEL_API_KEY_ENV]),
 		model_thinking: thinkingOr(env[MODEL_THINKING_ENV], DEFAULT_MODEL_THINKING),
 		agent_models: agentModelSettings(env),
-		enabled: store_path !== null,
+		global_enabled: boolOr(env[ENABLED_ENV], true),
+		store_configured: store_path !== null,
 	};
 }
 

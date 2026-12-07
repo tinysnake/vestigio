@@ -40,8 +40,19 @@ const WORKTREE_ARGS = ["config", "--get", "core.worktree"] as const;
 /** The per-directory settings file that can declare a project scope. */
 export const PROJECT_SETTINGS_RELATIVE_PATH = join(".vestigio", "settings.json");
 
+/** The per-directory file that can override the global memory switch. */
+export const PROJECT_SWITCH_FILENAME = ".vestigio.json";
+
 /** How a project id was derived, in rule order. */
 export type ProjectIdSource = "settings" | "submodule" | "repository" | "path";
+
+/** Whether this project runs agent memory, and which layer decided. */
+export type ProjectMemorySwitch = {
+	enabled: boolean;
+	source: "project" | "global";
+	file: string | null;
+	error: string | null;
+};
 
 /** A settings file that cannot be read, parsed or honoured. */
 export class ProjectSettingsError extends Error {
@@ -187,8 +198,8 @@ function derivedIdentity(path: string, git: GitRunner): DerivedIdentity {
 	return { project_id: rootIdentity.project_id, repository_root: root, source: rootIdentity.source };
 }
 
-function settingsFileAt(dir: string): string | null {
-	const file = join(dir, PROJECT_SETTINGS_RELATIVE_PATH);
+function fileAt(dir: string, relative: string): string | null {
+	const file = join(dir, relative);
 	try {
 		return statSync(file).isFile() ? file : null;
 	} catch {
@@ -197,15 +208,15 @@ function settingsFileAt(dir: string): string | null {
 }
 
 /**
- * The nearest settings file from `path` up to and including the repository
- * working tree `path` belongs to. A directory outside any repository checks
- * only itself, which is why the walk never leaves that tree.
+ * The nearest file named `relative` from `path` up to and including the
+ * repository working tree `path` belongs to. A directory outside any repository
+ * checks only itself, which is why the walk never leaves that tree.
  */
-function nearestSettingsFile(path: string, boundary: string): string | null {
+function nearestFile(path: string, boundary: string, relative: string): string | null {
 	const start = isWithin(boundary, path) ? path : boundary;
 	let dir = start;
 	for (;;) {
-		const file = settingsFileAt(dir);
+		const file = fileAt(dir, relative);
 		if (file !== null) return file;
 		if (dir === boundary) return null;
 		const parent = dirname(dir);
@@ -278,13 +289,58 @@ function resolveIdentity(path: string, git: GitRunner): DerivedIdentity {
 	const derived = derivedIdentity(path, git);
 	const toplevel = trimmed(git(path, TOP_LEVEL_ARGS));
 	const boundary = toplevel === null ? path : realPath(toplevel);
-	const file = nearestSettingsFile(path, boundary);
+	const file = nearestFile(path, boundary, PROJECT_SETTINGS_RELATIVE_PATH);
 	if (file === null) return derived;
 	return applyProjectSetting(readProjectSetting(file), file, derived);
 }
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Resolve the project's memory switch: the nearest `.vestigio.json` from `dir`
+ * up to its repository working tree, else the global setting. A file that
+ * cannot be read or understood turns memory off instead of falling through, so
+ * a broken switch never silently keeps memory on.
+ */
+export function resolveProjectMemorySwitch(
+	dir: string,
+	globalEnabled: boolean,
+	git: GitRunner = runGit,
+): ProjectMemorySwitch {
+	const path = realPath(dir);
+	const toplevel = trimmed(git(path, TOP_LEVEL_ARGS));
+	const boundary = toplevel === null ? path : realPath(toplevel);
+	const file = nearestFile(path, boundary, PROJECT_SWITCH_FILENAME);
+	if (file === null) return { enabled: globalEnabled, source: "global", file: null, error: null };
+	let text: string;
+	try {
+		text = readFileSync(file, "utf8");
+	} catch (error) {
+		return { enabled: false, source: "project", file, error: `${file}: cannot read the file: ${errorMessage(error)}` };
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch (error) {
+		return { enabled: false, source: "project", file, error: `${file}: invalid JSON: ${errorMessage(error)}` };
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		return { enabled: false, source: "project", file, error: `${file}: the file must be a JSON object` };
+	}
+	const record = parsed as Record<string, unknown>;
+	for (const key of Object.keys(record)) {
+		if (key !== "enabled") {
+			return { enabled: false, source: "project", file, error: `${file}: unknown key ${JSON.stringify(key)}` };
+		}
+	}
+	const enabled = record["enabled"];
+	if (enabled === undefined) return { enabled: globalEnabled, source: "global", file, error: null };
+	if (typeof enabled !== "boolean") {
+		return { enabled: false, source: "project", file, error: `${file}: "enabled" must be a boolean` };
+	}
+	return { enabled, source: "project", file, error: null };
 }
 
 /**

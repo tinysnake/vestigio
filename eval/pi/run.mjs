@@ -406,6 +406,36 @@ async function scenarioNewSession() {
 	}
 }
 
+async function scenarioSwitchOff() {
+	const cwd = join(TMP, "switch-cwd");
+	mkdirSync(cwd, { recursive: true });
+	const file = join(cwd, ".vestigio.json");
+	const runs = [
+		{ name: "switch-project-off", env: { VESTIGIO_ENABLED: "1" }, file: true },
+		{ name: "switch-global-off", env: { VESTIGIO_ENABLED: "0" }, file: false },
+	];
+	for (const run of runs) {
+		if (run.file) writeFileSync(file, JSON.stringify({ enabled: false }));
+		else rmSync(file, { force: true });
+		const { client, decisions } = spawnPi({ name: run.name, cwd, env: run.env });
+		const wireFrom = mock.requests.length;
+		try {
+			await client.prompt("部署 端口 需要修改", "1");
+			const first = chatRequests(wireFrom).at(-1);
+			const firstText = first ? lastUserText(first) : "";
+			check(`${run.name}: provider received the turn`, first !== undefined);
+			check(`${run.name}: no memory block on the wire`, blockCount(firstText) === 0, `${blockCount(firstText)} block(s)`);
+			const records = decisionRecords(decisions).filter((record) => record.kind === "input");
+			check(
+				`${run.name}: decision log records memory_disabled`,
+				records.some((record) => record.reason === "memory_disabled"),
+			);
+		} finally {
+			check(`${run.name}: pi exits cleanly`, (await client.close()) === 0);
+		}
+	}
+}
+
 async function scenarioSearchRecovery() {
 	const cases = [
 		{ name: "image-tag", question: "打包成容器的时候名字怎么起", query: "容器 镜像 命名 container image name", rewrites: [], hits: ["mem-docker-image"], calls: 2, hint: "checked against the original question" },
@@ -799,7 +829,7 @@ async function main() {
 
 		const onlyIndex = process.argv.indexOf("--only");
 		const only = onlyIndex === -1 ? null : process.argv[onlyIndex + 1];
-		const scenarios = ["new_session", "continue", "compaction", "prompt-template", "skill-command", "queued", "steer", "handler-error", "stale", "request", "search_recovery", "worktree", "perf"];
+		const scenarios = ["new_session", "switch_off", "continue", "compaction", "prompt-template", "skill-command", "queued", "steer", "handler-error", "stale", "request", "search_recovery", "worktree", "perf"];
 		// `compound` is a measurement of a known limitation, not a regression test; run it explicitly.
 		const measurements = ["compound"];
 		if (only !== null && !scenarios.includes(only) && !measurements.includes(only)) throw new Error(`unknown scenario: ${only}`);
@@ -808,6 +838,7 @@ async function main() {
 		};
 
 		await maybe("new_session", scenarioNewSession);
+		await maybe("switch_off", scenarioSwitchOff);
 		await maybe("continue", scenarioContinue);
 		await maybe("compaction", scenarioCompaction);
 		await maybe("prompt-template", () => slashScenario("prompt-template", "/probe 部署 端口", "TEMPLATE_BODY_START"));

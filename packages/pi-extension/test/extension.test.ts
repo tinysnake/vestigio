@@ -1,10 +1,16 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { daemonRunning, VestigioClient } from "@vestigio/client";
 import { PiDaemon } from "../src/daemon-client.js";
-import vestigio, { PROJECT_ID_INSTRUCTIONS, RECALL_INSTRUCTIONS, STALE_MAINTENANCE_INSTRUCTIONS } from "../src/extension.js";
+import vestigio, {
+	PROJECT_ID_INSTRUCTIONS,
+	PROJECT_SWITCH_INSTRUCTIONS,
+	RECALL_INSTRUCTIONS,
+	STALE_MAINTENANCE_INSTRUCTIONS,
+} from "../src/extension.js";
 
 const cleanups: (() => void)[] = [];
 const daemonStores: string[] = [];
@@ -25,23 +31,49 @@ type Handler = (event: Record<string, unknown>, ctx: Record<string, unknown>) =>
 
 type CommandHandler = (args: string, ctx: Record<string, unknown>) => Promise<void>;
 
+type StubTool = { name: string; execute: (...args: any[]) => Promise<unknown> };
+
 function stubPi() {
 	const handlers = new Map<string, Handler>();
 	const tools: string[] = [];
+	const toolDefs = new Map<string, StubTool>();
 	const commands = new Map<string, CommandHandler>();
 	const pi = {
 		on(event: string, handler: Handler) {
 			handlers.set(event, handler);
 		},
-		registerTool(tool: { name: string }) {
+		registerTool(tool: StubTool) {
 			tools.push(tool.name);
+			toolDefs.set(tool.name, tool);
 		},
 		registerCommand(name: string, command: { handler: CommandHandler }) {
 			commands.set(name, command.handler);
 		},
 		appendEntry() {},
 	};
-	return { pi, handlers, tools, commands };
+	return { pi, handlers, tools, toolDefs, commands };
+}
+
+function sessionCtx(dir: string): Record<string, unknown> {
+	return {
+		cwd: dir,
+		sessionManager: {
+			getSessionId: () => "s-1",
+			getBranch: () => [{ id: "root" }],
+			getEntries: () => [],
+			getLeafId: () => null,
+			getSessionFile: () => null,
+		},
+	};
+}
+
+function turnRows(path: string): Record<string, unknown>[] {
+	const db = new DatabaseSync(path);
+	try {
+		return db.prepare("SELECT * FROM turn_events").all() as Record<string, unknown>[];
+	} finally {
+		db.close();
+	}
 }
 
 function uiCtx() {
@@ -66,11 +98,12 @@ function pinEnv(key: string, value: string): () => void {
 	};
 }
 
-function withEnv(env: Record<string, string>, fn: () => void): void {
+function withEnv(env: Record<string, string | undefined>, fn: () => void): void {
 	const previous: Record<string, string | undefined> = {};
 	for (const [key, value] of Object.entries(env)) {
 		previous[key] = process.env[key];
-		process.env[key] = value;
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
 	}
 	try {
 		fn();
@@ -262,5 +295,87 @@ describe("vestigio extension", () => {
 			getSessionFile: () => null,
 		};
 		await expect(handlers.get("agent_end")!({ messages: [] }, { cwd: dir, sessionManager })).resolves.toBeUndefined();
+	});
+
+	describe("memory switch", () => {
+		function fixture(): { dir: string; store: string } {
+			const dir = realpathSync(mkdtempSync(join(tmpdir(), "vestigio-ext-switch-")));
+			cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+			trackDaemon(dir);
+			return { dir, store: join(dir, "store.sqlite") };
+		}
+
+		const prompt = (handlers: Map<string, Handler>, dir: string): string =>
+			(handlers.get("before_agent_start")!({ systemPrompt: "HOST PROMPT" }, { cwd: dir }) as { systemPrompt: string }).systemPrompt;
+
+		it("turns memory off globally and still records the turn", async () => {
+			const { dir, store } = fixture();
+			const { pi, handlers } = stubPi();
+			withEnv({ VESTIGIO_STORE: store, VESTIGIO_ENABLED: "0" }, () => vestigio(pi as never));
+			expect(prompt(handlers, dir)).toBe("HOST PROMPT");
+			await expect(handlers.get("input")!({ text: "hello", source: "user" }, sessionCtx(dir))).resolves.toEqual({
+				action: "continue",
+			});
+			const rows = turnRows(store);
+			expect(rows).toHaveLength(1);
+			expect(rows[0]?.outcome).toBe("disabled");
+			expect(rows[0]?.reason).toBe("memory_disabled");
+			expect(await daemonRunning(store)).toBe(false);
+		});
+
+		it("turns memory off from the global config file", () => {
+			const { dir, store } = fixture();
+			const config = join(dir, "config.json");
+			writeFileSync(config, JSON.stringify({ enabled: false, store }));
+			const { pi, handlers } = stubPi();
+			withEnv({
+				VESTIGIO_CONFIG: config,
+				VESTIGIO_STORE: undefined,
+				VESTIGIO_ENABLED: undefined,
+				VESTIGIO_ACTIVITY: undefined,
+			}, () => vestigio(pi as never));
+			expect(prompt(handlers, dir)).toBe("HOST PROMPT");
+		});
+
+		it("lets the project file turn memory on over a global off", () => {
+			const { dir, store } = fixture();
+			writeFileSync(join(dir, ".vestigio.json"), JSON.stringify({ enabled: true }));
+			const { pi, handlers } = stubPi();
+			withEnv({ VESTIGIO_STORE: store, VESTIGIO_ENABLED: "0" }, () => vestigio(pi as never));
+			expect(prompt(handlers, dir)).toContain(RECALL_INSTRUCTIONS);
+		});
+
+		it("lets the project file turn memory off over a global on", () => {
+			const { dir, store } = fixture();
+			writeFileSync(join(dir, ".vestigio.json"), JSON.stringify({ enabled: false }));
+			const { pi, handlers } = stubPi();
+			withEnv({ VESTIGIO_STORE: store, VESTIGIO_ENABLED: "1" }, () => vestigio(pi as never));
+			expect(prompt(handlers, dir)).toBe("HOST PROMPT");
+		});
+
+		it("reports an invalid switch file instead of the memory block", () => {
+			const { dir, store } = fixture();
+			const file = join(dir, ".vestigio.json");
+			writeFileSync(file, "{ not json");
+			const { pi, handlers } = stubPi();
+			withEnv({ VESTIGIO_STORE: store, VESTIGIO_ENABLED: "1" }, () => vestigio(pi as never));
+			const result = prompt(handlers, dir);
+			expect(result).toContain("Memory is disabled because the project switch file is invalid");
+			expect(result).toContain(file);
+			expect(result).toContain(PROJECT_SWITCH_INSTRUCTIONS(file).split("\n")[1]!);
+			expect(result).not.toContain(RECALL_INSTRUCTIONS);
+		});
+
+		it("answers a memory tool locally when memory is off", async () => {
+			const { dir, store } = fixture();
+			const { pi, toolDefs } = stubPi();
+			withEnv({ VESTIGIO_STORE: store, VESTIGIO_ENABLED: "0" }, () => vestigio(pi as never));
+			const result = (await toolDefs.get("memory_search")!.execute("call-1", { query: "x" }, undefined, undefined, {
+				cwd: dir,
+			})) as { content: { text: string }[]; details: { status: string } };
+			expect(result.details.status).toBe("disabled");
+			expect(result.content[0]?.text).toBe("memory_search: Vestigio memory is disabled for this project.");
+			expect(await daemonRunning(store)).toBe(false);
+		});
 	});
 });

@@ -4,13 +4,14 @@ import type { TSchema, Static } from "typebox";
 import type { Kind } from "@vestigio/client";
 import { saveActivity } from "@vestigio/config";
 import { splitMemoryUri } from "@vestigio/core";
-import { resolveProjectId, worktreeHistoryPaths } from "@vestigio/core/project";
+import { resolveProjectId, resolveProjectMemorySwitch, worktreeHistoryPaths } from "@vestigio/core/project";
 import { requestTitle } from "@vestigio/core/requests";
 import type { TurnOutcome } from "@vestigio/core/storage";
 import { ActivityPanel, clip, formatInjection, formatJobEvent, formatNotInjected, formatToolEvent, line } from "./activity.js";
 import { ACTIVITY_ENV, type VestigioConfig } from "./config.js";
 import { DecisionLog, hashQuery } from "./decision-log.js";
 import { PiDaemon, sessionOf } from "./daemon-client.js";
+import { sessionCwd } from "./state.js";
 import { registerAgentRunRecorder } from "./run-log.js";
 import { loadLedger, persistLedgerDelta } from "./ledger-store.js";
 import { classifySaveDirective, requestedScope, resolveRequestEvidence } from "./request-consent.js";
@@ -21,6 +22,10 @@ import type { CommitResult, InjectionPlan } from "@vestigio/core/hotspots";
 
 type Result = { text: string | null; result: unknown; children?: { result: unknown }[] };
 type Context = ReturnType<typeof capture>;
+
+function memoryEnabled(ctx: ExtensionContext, config: VestigioConfig): boolean {
+	return resolveProjectMemorySwitch(sessionCwd(ctx), config.global_enabled).enabled;
+}
 
 function capture(ctx: ExtensionContext, config: VestigioConfig) {
 	const session = ctx.sessionManager;
@@ -114,6 +119,13 @@ export function connectPi(pi: ExtensionAPI, config: VestigioConfig, storePath: s
 			recordTurn(turnOutcome(null, true), { reason: event.source === "extension" ? "extension_source" : "slash_command" });
 			return { action: "continue" };
 		}
+		if (!memoryEnabled(ctx, config)) {
+			currentInput = undefined;
+			log.write({ ...base, status: "not_injected", reason: "memory_disabled" });
+			recorder.noteInjection("memory_disabled");
+			recordTurn(turnOutcome("memory_disabled", false), { reason: "memory_disabled" });
+			return { action: "continue" };
+		}
 		currentInput = { id, text: event.text };
 		const ledger = loadLedger(ctx.sessionManager);
 		try {
@@ -174,6 +186,7 @@ export function connectPi(pi: ExtensionAPI, config: VestigioConfig, storePath: s
 	pi.on("input", input);
 
 	pi.on("agent_end", async (_event, ctx) => {
+		if (!memoryEnabled(ctx, config)) return;
 		const context = capture(ctx, config);
 		const key = `${context.session_id}:${context.branch_ref}`;
 		const memoryIds = [...seen];
@@ -206,6 +219,12 @@ export function connectPi(pi: ExtensionAPI, config: VestigioConfig, storePath: s
 	function tool<T extends TSchema>(name: string, description: string, parameters: T, kind: Kind,
 		makeInput: (params: Static<T>, context: Context) => Record<string, unknown>) {
 		pi.registerTool({ name, label: name, description, parameters, async execute(toolCallId, params, signal, _onUpdate, ctx) {
+			if (!memoryEnabled(ctx, config)) {
+				return {
+					content: [{ type: "text", text: `${name}: Vestigio memory is disabled for this project.` }],
+					details: { status: "disabled" },
+				};
+			}
 			try {
 				const context = capture(ctx, config);
 				const payload = makeInput(params, context);

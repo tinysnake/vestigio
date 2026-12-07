@@ -67,6 +67,8 @@ export type LoggingSection = {
 };
 
 export type ConfigFile = {
+	/** The global memory switch; a project `.vestigio.json` overrides it. */
+	readonly enabled?: boolean;
 	readonly store?: string;
 	readonly model?: ModelSection;
 	readonly retrieval?: RetrievalSection;
@@ -79,7 +81,7 @@ export type ConfigOptions = {
 	readonly home?: string;
 };
 
-const ROOT_KEYS = ["version", "store", "model", "retrieval", "history", "logging"] as const;
+const ROOT_KEYS = ["version", "enabled", "store", "model", "retrieval", "history", "logging"] as const;
 const MODEL_KEYS = ["base_url", "id", "api_key", "thinking", "agents"] as const;
 const AGENT_MODEL_KEYS = ["id", "thinking"] as const;
 const RETRIEVAL_KEYS = ["budget_bytes", "max_memories", "min_score", "pool_capacity", "timeout_ms"] as const;
@@ -177,6 +179,7 @@ export function saveActivity(enabled: boolean, env: VestigioEnv = process.env, o
 
 export function configToEnv(file: ConfigFile): Record<string, string> {
 	const out: Record<string, string> = {};
+	if (file.enabled !== undefined) out["VESTIGIO_ENABLED"] = file.enabled ? "1" : "0";
 	if (file.store !== undefined) {
 		// One name, not two: every reader accepts `VESTIGIO_STORE`, and writing
 		// `VESTIGIO_DB` from the file would outrank a caller's own `VESTIGIO_STORE`.
@@ -244,7 +247,8 @@ function parseConfig(text: string, path: string, options: ConfigOptions): Config
 		throw new Error(`vestigio config ${path}: version ${JSON.stringify(version)} is not supported, expected ${CONFIG_VERSION}`);
 	}
 	const base = dirname(path);
-	const file: { store?: string; model?: ModelSection; retrieval?: RetrievalSection; history?: HistorySection; logging?: LoggingSection } = {};
+	const file: { enabled?: boolean; store?: string; model?: ModelSection; retrieval?: RetrievalSection; history?: HistorySection; logging?: LoggingSection } = {};
+	if (root["enabled"] !== undefined) file.enabled = boolAt(root["enabled"], path, "enabled");
 	if (root["store"] !== undefined) file.store = pathAt(root["store"], path, "store", base, options);
 	if (root["model"] !== undefined) file.model = parseModel(root["model"], path);
 	if (root["retrieval"] !== undefined) file.retrieval = parseRetrieval(root["retrieval"], path);
