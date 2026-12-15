@@ -273,8 +273,8 @@ export function connectPi(pi: ExtensionAPI, config: VestigioConfig, storePath: s
 	}));
 	tool("memory_read", "Read a memory and its freshness evidence.", readParameters, "search", (params) => ({ op: "memory.read", ...params }));
 	tool("memory_resolve", "Answer a recall question from the layered memory: recorded memories first, then the raw session history. Use it when one memory_search was not enough. Budgeted and model-backed.", resolveParameters, "search", (params, context) => ({ op: "memory.resolve", context_handle: context.branch_ref, ...params }));
-	tool("memory_request_status", "Read the status of a durable save request.", statusParameters, "search", (params) => ({ op: "request.status", ...params }));
-	tool("memory_request_write", "Queue a durable memory when the operator asks to save it. Provide their exact words or real entry IDs.", writeParameters, "maintenance", (params, context) => {
+	tool("memory_request_status", "Read whether a memory request is pending, saved or merged with a URI, or failed.", statusParameters, "search", (params) => ({ op: "request.status", ...params }));
+	tool("memory_request_write", "Queue a durable memory on request or for new project guidance that changes a future action. Skip temporary settings, reused rules, and opt-outs. Cite the user's own words or entry IDs. Afterward, tell the user what you submitted and its status.", writeParameters, "maintenance", (params, context) => {
 		const directive = classifySaveDirective(currentInput?.text ?? "");
 		if (directive.kind === "negated" || directive.kind === "temporary") throw new Error("The operator declined or the preference is temporary");
 		const resolved = resolveRequestEvidence({ entries: context.entries, context, ids: params.source_message_ids ?? [], quotes: params.quotes ?? [] });
