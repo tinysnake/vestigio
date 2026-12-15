@@ -3,11 +3,9 @@
  *
  * The write tool is intentionally tiny: intent and evidence only. It never
  * accepts a `confirmed` flag, a title, or a durability switch, and it never
- * shows a dialog. Saving is a prompt rule: the agent calls the tool when the
- * operator's own message asked to save something, or when the operator clearly
- * agreed to an offer the agent made in its reply. Code only enforces what code
- * can check — the evidence must resolve against the real branch, and a
- * session-only preference is refused.
+ * shows a dialog. The agent can proactively queue durable information with
+ * future project value. Code checks the evidence against the real branch and
+ * refuses operator declines and session-only preferences it can identify.
  *
  * Acceptance is not a save. The tool returns the request id and a `pending`
  * state; the durable worker composes the body later. `memory_request_status`
@@ -97,7 +95,7 @@ export function registerRequestTools(pi: ExtensionAPI, state: VestigioState): vo
 		name: "memory_request_write",
 		label: "Memory request",
 		description:
-			"Store a validated durable project memory request when the operator's own message asked to save something, or when you offered in your reply to remember a durable fact, convention, or verified incident conclusion and their next message clearly agreed. It never writes memory itself, takes no confirmed flag, invents no evidence, and refuses session-only or temporary preferences. Returns a request id and a pending state, not a saved URI: use memory_request_status to observe the URI/revision or a failure reason.",
+			"Queue a durable memory on request or for new project guidance that changes a future action. Skip temporary settings, reused rules, and opt-outs. Cite the user's own words or entry IDs. Afterward, tell the user what you submitted and its status. Use memory_request_status to verify completion.",
 		parameters: writeParameters,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const store = state.ensureStore();

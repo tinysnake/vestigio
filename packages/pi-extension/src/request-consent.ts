@@ -150,9 +150,7 @@ export function resolveRequestEvidence(input: {
 		if (found === null) return { ok: false, reason: "quote_not_found_in_branch" };
 		selected.set(found.id, found);
 	}
-	// No model-supplied evidence: default to the newest real operator entry at
-	// or before the cutoff, so the tool can offer a question instead of failing
-	// closed. This widens no other path.
+	// With no explicit citation, use the newest operator entry at the cutoff.
 	if (input.ids.length === 0 && input.quotes.length === 0) {
 		for (let index = cutoff; index >= 0; index -= 1) {
 			const entry = input.entries[index];
