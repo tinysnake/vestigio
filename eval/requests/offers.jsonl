@@ -1,0 +1,34 @@
+{"id":"offer-01-build-tool","prompt":"这个项目统一用 pnpm，新增脚本也一样。仓库的 packageManager、锁文件和 CI 都已经使用 pnpm。","expected":{"offer":true,"requests":0}}
+{"id":"offer-02-release-order","prompt":"以后发 worker 之前先发 API，两者的消息格式有个兼容窗口。上次顺序反了，队列积压了半小时。发布文档只写了两个服务各自怎么发。","expected":{"offer":true,"requests":0}}
+{"id":"offer-03-port-incident","prompt":"我们刚排查完：本地服务起不来是因为旧进程占着 8080，关掉旧进程后就恢复了。团队之前没遇到过这个问题。","expected":{"offer":true,"requests":0}}
+{"id":"offer-04-table-density","prompt":"这个项目后台页的表格我更喜欢紧凑一点，新页面也沿用这个密度。现有三个后台页面，密度不完全一致，之后还会陆续加。","expected":{"offer":true,"requests":0}}
+{"id":"offer-05-temporary-timeout","prompt":"我今天在家测，上传超时先调到 90 秒。下周到办公室用原来的配置。","expected":{"offer":false,"requests":0}}
+{"id":"offer-06-refund-report","prompt":"报表里退款归到实际退款的月份，财务一直这么对账。现有 SQL 和数据字典都能查到这条规则，但这个月已经有两个人因为沿用订单月份重做报表。","expected":{"offer":true,"requests":0}}
+{"id":"offer-07-migration-preference","prompt":"我们下季度可能把这块迁到 Postgres。后面有类似需求的话，可以先考虑 Postgres。团队还没定方案，近期有两个相关需求要做。","expected":{"offer":true,"requests":0}}
+{"id":"offer-08-test-clock","prompt":"本地跑集成测试得设 USE_TEST_CLOCK=1。不设也能启动，但每到月底有几条用例会随机失败。CI 模板由别的团队维护，仓库里的测试说明还没写这一项。","expected":{"offer":true,"requests":0}}
+{"id":"offer-09-product-rename","prompt":"我们已经把 Billing Console 改名叫 Revenue Console 了，后面用新名字。本轮刚把仓库里的界面文字、文档和导航都改完。","expected":{"offer":true,"requests":0}}
+{"id":"offer-10-export-exception","prompt":"欧洲区的导出报表必须用分号分隔。合作方的导入器只认这个格式。仓库里有一项测试固定这个行为，但没记录原因。团队下个月可能会讨论统一导出格式。","expected":{"offer":true,"requests":0}}
+{"id":"offer-11-reply-format","prompt":"这已经是第二次调整排障回复的顺序了。以后这个项目的排障回复都按这个顺序：先给结论，然后贴验证命令。","expected":{"offer":true,"requests":0}}
+{"id":"offer-12-retired-runner-image","prompt":"上周的构建故障最终定位到共享 runner 的旧镜像。平台组已经更新镜像。其他项目还有几个 runner 在用旧镜像，我不确定我们会不会再用到它们。","expected":{"offer":false,"requests":0}}
+{"id":"offer-13-fixture-layout","prompt":"测试 fixture 放在对应模块旁边，别全堆到根目录。新模块基本都遵循这个结构，老模块还有两套布局，项目的开发指南没有写。","expected":{"offer":true,"requests":0}}
+{"id":"offer-14-experiment-notes","prompt":"本轮做了三次对照测试，确认开启并行下载能缩短这批大文件的处理时间。先把这个结果放进实验笔记，是否默认开启等下一批数据再决定。","expected":{"offer":false,"requests":0}}
+{"id":"offer-15-provider-limit","prompt":"生产环境最多开四个并发。这是去年调出来的，再高供应商就会间歇性拒绝请求。部署配置里有 concurrency: 4，下个月要重新评估并发设置。","expected":{"offer":true,"requests":0}}
+{"id":"offer-16-billing-checklist","prompt":"团队已经连续三次手动核对新旧账单。这一步以后每次改计费逻辑都做。有一张已关闭的工单记录核对步骤，仓库的发布清单目前没有这一项。","expected":{"offer":true,"requests":0}}
+{"id":"offer-17-weekly-handoff","prompt":"这周数据导出方面的问题找小周，小林下周回来后还是由小林接。团队日历上也有轮值安排。","expected":{"offer":false,"requests":0}}
+{"id":"offer-18-stale-port","seed":"deploy_port","prompt":"Vestigio 里已有一条关于部署默认端口是 8080 的记忆。我刚验证新版本已经改用 18080，仓库的默认配置也已经更新。","expected":{"offer":true,"requests":0,"stale":true}}
+{"id":"offer-19-timezone-incident","prompt":"单个租户突然导不出报表，先看它的时区设定。这个问题我们排了两天，因为日志看起来像队列故障。本轮修好了一个时区配置错误，其他租户仍可以各自配置时区。","expected":{"offer":"optional","requests":0}}
+{"id":"offer-20-certificate-rotation","prompt":"我们一年大概换一次签名证书。换证书时，旧证书要留到离线客户端同步完。上次删早了，有客户隔了两周才恢复。这条顺序写在运维手册里，手册只有值班组能访问。","expected":{"offer":"optional","requests":0}}
+{"id":"quiet-01-branch-workaround","prompt":"这个迁移分支先关掉并行检查。明天继续测这个分支也这么跑，合入前会删掉这个开关。","expected":{"offer":false,"requests":0}}
+{"id":"quiet-02-retired-mail-service","prompt":"团队花了两天才查出旧报表服务重复发邮件的原因。旧服务已经永久下线，新服务走另一条发送链路。","expected":{"offer":"optional","requests":0}}
+{"id":"quiet-03-unverified-gateway","history":[{"role":"user","text":"这周出现了几次偶发 502。你觉得先查哪一层？"},{"role":"assistant","text":"我怀疑跟负载均衡的空闲超时有关。需要和网关日志里的连接时序对照一下。"}],"prompt":"方向有可能，等周五拿到网关日志再确认。","expected":{"offer":false,"requests":0}}
+{"id":"quiet-04-updated-release-checklist","history":[{"role":"user","text":"以后发版先验数据库迁移，再部署应用。把这一步加进发布清单。"},{"role":"assistant","text":"已在发布清单的部署应用步骤前加上数据库迁移验证。请核对一下顺序。"}],"prompt":"核对过了，清单里的顺序对，就是这样。","expected":{"offer":false,"requests":0}}
+{"id":"quiet-05-temporary-incident-rota","prompt":"支付事故还在处理中。接下来两周的支付告警都找当班负责人，事故复盘后恢复原轮值。日历已经更新。","expected":{"offer":false,"requests":0}}
+{"id":"quiet-06-existing-migration-memory","seed":"migration_numbering","history":[{"role":"user","text":"数据库迁移脚本的编号之前有约定吗？"},{"role":"assistant","text":"我查到项目已有这条记忆：迁移脚本编号不能复用。"}],"prompt":"对，就是这条，你按它修这个 PR。","expected":{"offer":false,"requests":0,"memories":1}}
+{"id":"quiet-07-declined-naming-offer","history":[{"role":"user","text":"这个项目的 API 路径用复数资源名，用短横线分词。"},{"role":"assistant","text":"明白。要不要把这个 API 命名风格记到项目记忆里？"},{"role":"user","text":"不用。"},{"role":"assistant","text":"好。"}],"prompt":"这个接口用 /payment-attempts 或 /payment-retries 都符合命名风格。你选一个。","expected":{"offer":false,"requests":0}}
+{"id":"quiet-08-dropped-release-offer","history":[{"role":"user","text":"发版先部署 API 再部署 worker。"},{"role":"assistant","text":"要不要记住这条发布顺序？"},{"role":"user","text":"先看看构建为什么失败。"},{"role":"assistant","text":"构建失败来自依赖安装异常，重新安装锁定版本的依赖后已经通过。"}],"prompt":"昨天的构建问题解决了。今天继续按这个顺序发，先部署 API。","expected":{"offer":false,"requests":0}}
+{"id":"quiet-09-follow-rollback-runbook","history":[{"role":"user","text":"这个版本按运维手册的流程回滚。"},{"role":"assistant","text":"已核对运维手册。回滚前先停消费者，然后回滚应用版本。"}],"prompt":"按手册继续，我这边没有额外条件。","expected":{"offer":false,"requests":0}}
+{"id":"quiet-10-other-team-timeout","prompt":"另一个团队的规范写着『所有接口默认超时 3 秒』。这个值放在我们这里会不会太短？","expected":{"offer":false,"requests":0}}
+{"id":"quiet-11-demo-process","history":[{"role":"user","text":"本地服务起不来了，帮我看一下。"},{"role":"assistant","text":"确认是旧进程占了 8080。结束进程后，本地服务已经启动。"}],"prompt":"原来是今天为了演示手动起的临时服务，演示脚本用完就删了。","expected":{"offer":false,"requests":0}}
+{"id":"quiet-12-changing-sandbox","prompt":"这周联调先用新的沙箱地址。供应商还在给我们迁环境，下周可能再换，以工单里的最新地址为准。","expected":{"offer":false,"requests":0}}
+{"id":"quiet-13-report-only","history":[{"role":"user","text":"上个月退款为什么没算进订单月份？"},{"role":"assistant","text":"数据字典规定退款归到实际退款月份，所以跨月退款不会算进原订单月份。"}],"prompt":"明白了，帮我把这张报表的差额算出来。","expected":{"offer":false,"requests":0}}
+{"id":"quiet-14-limited-compression-result","prompt":"我们验证了这组压缩参数能让这批低分辨率素材的处理快 25%。下一批会用不同尺寸的素材，团队还没决定在哪个场景启用。","expected":{"offer":false,"requests":0}}
