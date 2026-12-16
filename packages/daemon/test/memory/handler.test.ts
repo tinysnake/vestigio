@@ -140,6 +140,7 @@ test("the wire parser rejects an unknown operation and a malformed input", () =>
 	expect(() => parseMemoryJobInput({})).toThrow(MemoryContractError);
 	expect(() => parseMemoryJobInput(null)).toThrow(MemoryContractError);
 	expect(parseMemoryJobInput({ op: "memory.search", query: "x" }).op).toBe("memory.search");
+	expect(parseMemoryJobInput({ op: "request.retract", uri: "memory://vestigio/mem-1" }).op).toBe("request.retract");
 });
 
 test("a handler refuses a job whose kind cannot carry its operation", async () => {
@@ -590,6 +591,78 @@ test("a request written in the maintenance slot is readable from the search slot
 		expect(status.text).toContain(`${request_id} [pending] attempts=0 | no memory URI yet`);
 		// Reading a request never writes; the maintenance write already happened above.
 		expect(control.calls).toHaveLength(0);
+	});
+});
+
+test("request.retract cancels a pending write and never claims it again", async () => {
+	await harness(async (store, handler) => {
+		const written = await call(handler, "maintenance", {
+			op: "request.write",
+			project_id: PROJECT,
+			session_id: "s-1",
+			intent: "remember the deployment port",
+			title: "deployment port",
+			evidence: [{ source: sourceRef({ message_id: "m-3" }), excerpt: "the deploy script defaults to 8080" }],
+		});
+		const request_id = (written.result as { request_id: string }).request_id;
+		const result = await call(handler, "maintenance", { op: "request.retract", request_id });
+		expect(result.result).toMatchObject({
+			status: "retracted",
+			request_id,
+			requests: [{ request_id, previous_status: "pending", status: "retracted", memory_uri: null }],
+			memory_uri: null,
+			memory_deleted: false,
+		});
+		expect(result.text).toMatch(/^memory_request_retract: /);
+		expect(result.text).toContain("canceled before any memory was written");
+		expect(store.readMemoryRequest(request_id)?.status).toBe("retracted");
+		expect(store.claimDueMemoryRequest({ now_ms: Date.parse("2030-01-01T00:00:00.000Z"), owner: "w" })).toBeNull();
+		const status = await call(handler, "search", { op: "request.status", request_id });
+		expect(status.result).toMatchObject({ status: "ok", requests: [{ request_id, status: "retracted" }] });
+		expect(status.text).toContain(`${request_id} [retracted]`);
+	});
+});
+
+test("request.retract deletes an already saved memory and reports a missing request", async () => {
+	await harness(async (store, handler) => {
+		const memory = seed(store);
+		const written = await call(handler, "maintenance", {
+			op: "request.write",
+			project_id: PROJECT,
+			session_id: "s-1",
+			intent: "remember the deployment port",
+			title: "deployment port",
+			evidence: [{ source: sourceRef({ message_id: "m-3" }), excerpt: "the deploy script defaults to 8080" }],
+		});
+		const request_id = (written.result as { request_id: string }).request_id;
+		expect(store.claimDueMemoryRequest({ now_ms: Date.parse("2030-01-01T00:00:00.000Z"), owner: "w" })?.request_id).toBe(request_id);
+		store.attachMemoryRequestTarget({ request_id, memory_uri: memory.uri, revision: 1, at: "2026-11-17T16:21:53Z" });
+		store.completeMemoryRequest({
+			request_id,
+			outcome: "saved",
+			memory_uri: memory.uri,
+			revision: 1,
+			navigation_status: "ready",
+			at: "2026-11-17T16:21:53Z",
+		});
+		const result = await call(handler, "maintenance", { op: "request.retract", request_id });
+		expect(result.result).toMatchObject({
+			status: "retracted",
+			request_id,
+			requests: [{ request_id, previous_status: "saved", status: "retracted", memory_uri: memory.uri }],
+			memory_uri: memory.uri,
+			memory_deleted: true,
+		});
+		expect(result.text).toContain(`deleted ${memory.uri}`);
+		expect(store.readMemory(memory.uri)).toBeNull();
+
+		const status = await call(handler, "search", { op: "request.status", request_id });
+		expect(status.result).toMatchObject({ status: "ok", requests: [{ request_id, status: "retracted" }] });
+
+		const missing = await call(handler, "maintenance", { op: "request.retract", request_id: "req-missing" });
+		expect(missing.result).toMatchObject({ status: "missing", request_id: "req-missing", requests: [], memory_deleted: false });
+		expect(missing.text).toMatch(/^memory_request_retract: /);
+		await expect(call(handler, "maintenance", { op: "request.retract" })).rejects.toThrow(/request_id or uri/);
 	});
 });
 

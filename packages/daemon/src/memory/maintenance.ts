@@ -15,6 +15,7 @@
  */
 
 import {
+  parseMemoryUri,
   splitMemoryUri,
   type Freshness,
   type MemoryId,
@@ -38,6 +39,7 @@ import { MEMORY_REQUEST_RETRY_MS, composeMemoryRequest, type MemoryRequest } fro
 import { persistPendingResolve, repairStaleMemory, type PendingResolvePersistence, type RepairOutcome } from "@vestigio/core/resolver";
 import type { MemoryStore } from "@vestigio/core/storage";
 import {
+  MemoryContractError,
   asRecord,
   optionalInteger,
   optionalString,
@@ -70,6 +72,8 @@ export async function runMaintenanceOp(input: MemoryJobInput, ctx: OpContext): P
       return requestWrite(input, ctx);
     case "request.process":
       return requestProcess(input, ctx);
+    case "request.retract":
+      return requestRetract(input, ctx);
     case "hotspot.commit":
       return hotspotCommit(input, ctx);
     case "session.input":
@@ -509,6 +513,49 @@ function requestWrite(input: MemoryJobInput, ctx: OpContext): OpOutcome {
     text: result.inserted
       ? `memory_request_write -> stored ${request.request_id} [${request.status}]`
       : `memory_request_write -> already stored ${request.request_id} [${request.status}]`,
+  });
+}
+
+function requestRetract(input: MemoryJobInput, ctx: OpContext): OpOutcome {
+  const request_id = optionalString(input, "request_id", 256);
+  const rawUri = optionalString(input, "uri", 1024);
+  if (request_id === undefined && rawUri === undefined) {
+    throw new MemoryContractError("invalid_field", "request.retract requires request_id or uri");
+  }
+  const uri = rawUri === undefined ? undefined : parseMemoryUri(rawUri, "$.uri");
+  const at = optionalString(input, "at", 64) ?? ctx.runtime.timestamp();
+  const retracted = ctx.runtime.store.retractMemoryRequest({ request_id, uri, at });
+  if (retracted.status === "missing") {
+    return outcome({
+      result: {
+        status: "missing",
+        ...(request_id === undefined ? {} : { request_id }),
+        requests: [],
+        memory_uri: retracted.memory_uri,
+        memory_deleted: false,
+      },
+      text: `memory_request_retract: request ${request_id ?? ""} not found`,
+    });
+  }
+  const ids = retracted.requests.map((request) => request.request_id);
+  const parts: string[] = [];
+  if (ids.length > 0) parts.push(`retracted ${ids.join(", ")}`);
+  if (retracted.memory_deleted) {
+    parts.push(`deleted ${retracted.memory_uri}`);
+  } else if (retracted.memory_uri !== null) {
+    parts.push(`memory ${retracted.memory_uri} was already absent`);
+  } else if (ids.length > 0) {
+    parts.push("canceled before any memory was written");
+  }
+  return outcome({
+    result: {
+      status: "retracted",
+      ...(request_id === undefined ? {} : { request_id }),
+      requests: retracted.requests,
+      memory_uri: retracted.memory_uri,
+      memory_deleted: retracted.memory_deleted,
+    },
+    text: `memory_request_retract: ${parts.length > 0 ? parts.join("; ") : "nothing to retract"}`,
   });
 }
 

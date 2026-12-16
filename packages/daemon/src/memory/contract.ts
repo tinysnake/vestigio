@@ -37,6 +37,7 @@ export const MEMORY_OPS = [
   "repair.memories",
   "request.write",
   "request.process",
+  "request.retract",
   "hotspot.commit",
   "session.input",
   "usage.search_hits",
@@ -60,6 +61,7 @@ export const OP_KINDS: Readonly<Record<MemoryOp, Kind>> = {
   "repair.memories": "maintenance",
   "request.write": "maintenance",
   "request.process": "maintenance",
+  "request.retract": "maintenance",
   "hotspot.commit": "maintenance",
   "session.input": "maintenance",
   "usage.search_hits": "maintenance",
@@ -302,6 +304,13 @@ export type RequestWriteInput = {
   at?: string | undefined;
 };
 
+export type RequestRetractInput = {
+  op: "request.retract";
+  request_id?: string | undefined;
+  uri?: string | undefined;
+  at?: string | undefined;
+};
+
 export type RequestProcessInput = {
   op: "request.process";
   project_id?: string | undefined;
@@ -371,6 +380,7 @@ export type MemoryOpInput =
   | RepairMemoriesInput
   | RequestWriteInput
   | RequestProcessInput
+  | RequestRetractInput
   | HotspotCommitInput
   | SessionInputInput
   | UsageSearchHitsInput
