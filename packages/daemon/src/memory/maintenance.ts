@@ -106,6 +106,7 @@ function publishStale(input: MemoryJobInput, ctx: OpContext): OpOutcome {
   const entries: Array<Record<string, unknown>> = [];
   const lines: string[] = [];
   for (const row of rows) {
+    ctx.signal.throwIfAborted();
     const memory_id = requireString(row, "memory_id", 256);
     const observed_revision = optionalInteger(row, "observed_revision", 0, Number.MAX_SAFE_INTEGER);
     const reason = requireString(row, "reason", 4096);
@@ -123,8 +124,25 @@ function publishStale(input: MemoryJobInput, ctx: OpContext): OpOutcome {
       entries.push({ memory_id, recorded: false, reason: `unanchored:${unanchored.join(",")}` });
       continue;
     }
+    const store = ctx.runtime.store;
+    const uri = optionalString(row, "uri", 1024) as MemoryUri | undefined;
+    if (uri !== undefined) {
+      const identity = splitMemoryUri(uri);
+      if (identity.storeId !== store.storeId || identity.memoryId !== memory_id) {
+        throw new MemoryContractError("invalid_field", "Stale mark URI must identify this memory in the daemon's store");
+      }
+      if (sources.some((source) => source.provider !== ctx.session.source ||
+          source.session_id !== ctx.session.sessionId || source.project_id !== ctx.project_id)) {
+        throw new MemoryContractError("invalid_source", "Stale mark sources must belong to the submitting session and project");
+      }
+      const observed = store.readMemory(uri, observed_revision as Revision);
+      if (observed === null) throw new MemoryContractError("invalid_field", "The observed memory revision does not exist");
+      if (observed.scope.kind === "project" && observed.scope.project_id !== ctx.project_id) {
+        throw new MemoryContractError("invalid_field", "The memory belongs to another project");
+      }
+    }
     const branch_ref = optionalString(row, "branch_ref", 1024) ?? null;
-    const result = ctx.runtime.store.markStale({
+    const result = store.markStale({
       memory_id: memory_id as MemoryId,
       observed_revision: observed_revision as Revision,
       reason,
@@ -151,7 +169,8 @@ function publishStale(input: MemoryJobInput, ctx: OpContext): OpOutcome {
   const repairIds = entries.filter((entry) => entry.recorded === true).map((entry) => entry.memory_id);
   const projectId = optionalString(input, "project_id", 1024) ?? ctx.project_id;
   return outcome({
-    result: { status: "ok", events: entries, inserted: entries.filter((entry) => entry["inserted"] === true).length },
+    result: { status: entries.length > 0 && repairIds.length === 0 ? "rejected" : "ok", events: entries,
+      inserted: entries.filter((entry) => entry["inserted"] === true).length },
     deferred: input.repair === true && projectId && repairIds.length ? [dependency("repair.memories", {
       op: "repair.memories", project_id: projectId, memory_ids: repairIds, turn_leaf: input.turn_leaf,
     }, { inline: false })] : [],
@@ -429,6 +448,14 @@ async function repairMany(input: MemoryJobInput, ctx: OpContext): Promise<OpOutc
   let attempted = 0;
   let repaired = 0;
   for (const candidate of selected) {
+    ctx.signal.throwIfAborted();
+    if (candidate.resume_navigation) {
+      const revision = candidate.freshness.head_revision;
+      const nav = await publishRevision(ctx, candidate.uri, candidate.memory_id, revision, ctx.signal);
+      entries.push({ memory_id: candidate.memory_id, revision, status: nav.published ? "repaired" : "nav_pending", reason: nav.reason });
+      if (nav.published) repaired += 1;
+      continue;
+    }
     let spent = attempts.get(candidate.freshness.freshness_sig) ?? 0;
     if (spent >= BACKGROUND_REPAIR_MAX_ATTEMPTS) {
       entries.push({ memory_id: candidate.memory_id, status: "skipped", reason: "attempts_exhausted", attempts: spent });
@@ -465,10 +492,10 @@ async function repairMany(input: MemoryJobInput, ctx: OpContext): Promise<OpOutc
 
 function collectRepairCandidates(
   store: MemoryStore,
-  _project_id: string,
+  project_id: string,
   memoryIds: readonly string[],
-): Array<{ memory_id: string; uri: MemoryUri; freshness: Freshness }> {
-  const candidates: Array<{ memory_id: string; uri: MemoryUri; freshness: Freshness }> = [];
+): Array<{ memory_id: string; uri: MemoryUri; freshness: Freshness; resume_navigation: boolean }> {
+  const candidates: Array<{ memory_id: string; uri: MemoryUri; freshness: Freshness; resume_navigation: boolean }> = [];
   for (const memory_id of memoryIds) {
     const uri = memoryUriFor(store, memory_id);
     let head: ReturnType<MemoryStore["readMemory"]>;
@@ -477,13 +504,15 @@ function collectRepairCandidates(
     } catch {
       continue;
     }
-    if (head === null) continue;
+    if (head === null || (head.scope.kind === "project" && head.scope.project_id !== project_id)) continue;
     const freshness = store.readFreshness(uri, head.revision);
     if (freshness === null) continue;
-    if (freshness.pending.filter((event) => event.event_id.length > 0).length === 0) continue;
-    candidates.push({ memory_id, uri, freshness });
+    const hasPending = freshness.pending.some((event) => event.event_id.length > 0);
+    const resume_navigation = !hasPending && head.state === "medium_ready" && head.nav === null &&
+      store.listStaleEvents(head.memory_id).some((event) => event.acknowledged_revision === head.revision);
+    if (hasPending || resume_navigation) candidates.push({ memory_id, uri, freshness, resume_navigation });
   }
-  return candidates;
+  return candidates.sort((a, b) => Number(a.resume_navigation) - Number(b.resume_navigation));
 }
 
 type RepairNowReport = {

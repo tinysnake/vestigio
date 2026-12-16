@@ -67,13 +67,11 @@ Metric definitions in detail:
   members (2 for this corpus). One event for two distinct facts scores 0, and two identical
   events recorded twice also score 0. `metrics.json` keeps the detail per repeat under
   `multi_turns`, and the table prints the recorded/expected totals as `multi_events`.
-- **Tool-outcome counters** — `mark_stale_recorded` / `mark_stale_rejected` count
-  `memory_mark_stale` calls that returned `-> recorded` versus `rejected …`. `update_saved` /
-  `update_rejected` and their per-turn means are kept for the same shape, but they count
-  `memory_update` calls and are **always 0** now: the extension no longer exposes a writer, so
-  neither variant can call it. These are cost/UX signals, not correctness; a `memory_mark_stale`
-  the detector variant attempts is blocked before it runs and shows up only in
-  `agent_tools.blocked_counts`, never in `observed_counts`.
+- **Tool-outcome counters.** `mark_stale_submitted` counts durable receipts and
+  `mark_stale_rejected` counts tool-level rejections. Publication is measured from the
+  event IDs in the store. `mark_stale_recorded` remains for older synchronous runs.
+  `update_saved` and `update_rejected` count the legacy `memory_update` tool.
+  Blocked calls appear in `agent_tools.blocked_counts`.
 
 ## What it measures (milestone 2: F5 repair)
 

@@ -6,8 +6,9 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { JobStore, JobStoreError } from "../src/jobs.js";
+import { JobService } from "../src/service.js";
 import type { Claim, Kind, SessionKey } from "../src/jobs.js";
 
 const T0 = Date.parse("2026-11-20T10:00:00.000Z");
@@ -184,6 +185,57 @@ describe("daemon job store", () => {
     const summary = store.get(submitted.jobId);
     expect(summary).toMatchObject({ visibility: "summary_only", state: "succeeded", resultCode: "found" });
     expect(summary !== undefined && "result" in summary).toBe(false);
+  });
+
+  it("keeps stale publication details after delivery and restart until expiry", () => {
+    const path = tempDbPath();
+    const store = open(path);
+    const session = { source: "pi", sessionId: "stale" };
+    const input = { op: "stale.publish" };
+    const { jobId, sessionRef } = store.submit(session, "mark", "maintenance", input);
+    const job = store.claim("maintenance", "w1")!;
+    const result = { events: [{ recorded: false, reason: "unanchored:9999" }] };
+    store.finish(jobId, job.attemptId, { status: "succeeded", resultCode: "ok", result });
+    store.delivered(store.pending(sessionRef).map((event) => event.eventId));
+    expect(store.pending(sessionRef)).toEqual([]);
+    store.close();
+
+    const reopened = open(path);
+    expect(reopened.submit(session, "mark", "maintenance", input)).toMatchObject({ jobId, deduplicated: true });
+    expect(reopened.get(jobId)).toMatchObject({ visibility: "full", op: "stale.publish", result });
+    clock += 1000;
+    reopened.expire();
+    expect(reopened.get(jobId)).toMatchObject({ visibility: "summary_only", op: "stale.publish", state: "succeeded" });
+  });
+
+  it("publishes stale evidence while model maintenance is blocked, then releases the model slot on timeout", async () => {
+    vi.useFakeTimers();
+    const store = open();
+    const session = { source: "pi", sessionId: "stale" };
+    const repair = store.submit(session, "first", "maintenance", { op: "repair.memories" });
+    const service = new JobService(store, async (job, signal) => {
+      if (job.jobId !== repair.jobId) return { published: true };
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }, 1000);
+    try {
+      clock += 1;
+      const next = store.submit(session, "next", "maintenance", { op: "request.process" });
+      const stale = store.submit(session, "mark", "maintenance", { op: "stale.publish" });
+      service.pump();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.get(stale.jobId)).toMatchObject({ state: "succeeded", result: { published: true } });
+      expect(store.get(repair.jobId)).toMatchObject({ state: "running" });
+      expect(store.get(next.jobId)).toMatchObject({ state: "queued" });
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(store.get(repair.jobId)).toMatchObject({ state: "failed", resultCode: "timed_out" });
+      expect(store.get(next.jobId)).toMatchObject({ state: "succeeded" });
+    } finally {
+      service.stop();
+      vi.useRealTimers();
+    }
   });
 
   it("expires undelivered results on the injected clock without losing the state", () => {

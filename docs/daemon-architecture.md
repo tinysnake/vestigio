@@ -78,7 +78,7 @@ session 是任务归属单位。source 是 invoker 自定的来源命名空间�
 
 持久化区分执行数据、短期结果与通知、长期简短结果记录。`jobs` 和 `job_attempts` 保存执行与恢复所需的数据；`job_results` 保存等待交付或到期清理的详细结果；`session_notifications` 保存等待发送的通知；`job_summaries` 每个终态 job 只保留一条简短记录。任务终态、简短记录和终态通知在同一个 SQLite 事务中提交。每个 job 只有一个可见终态，多次 attempt 可以分别记录，但 attempt 明细不长期保留。状态转换用当前 state 和 attemptId 作条件更新，迟到的旧 attempt 无权提交。
 
-`(sessionRef, requestId)` 是提交幂等键。相同键与相同内容返回原 jobId，相同键与不同内容返回冲突。客户端在收到响应前断线，可重发原请求。服务只有在任务及必要输入已持久化后才返回 accepted。详细结果清理后，用简短记录关联的精简幂等键及输入摘要识别重试；不会无限保留原始请求、全部事件和完整 attempt。session 被明确删除后的清理统一回收这些记录，并拒绝向已删除 session 继续提交任务。
+`(sessionRef, requestId)` 是提交幂等键。相同键与相同内容返回原 jobId，相同键与不同内容返回冲突。客户端在收到响应前断线，可重发原请求。服务只有在任务及必要输入已持久化后才返回 accepted。`stale.publish` 在通知已投递后仍保留详细结果，直到结果保留期结束（默认 24 小时）。详细结果清理后，用简短记录关联的精简幂等键及输入摘要识别重试；不会无限保留原始请求、全部事件和完整 attempt。session 被明确删除后的清理统一回收这些记录，并拒绝向已删除 session 继续提交任务。
 
 `waiting` 表示依赖子任务，不占执行池 permit。重试保留原 jobId，另建 attempt。恢复时先取得独占权并确认旧执行实例结束，再对账旧 running attempt。不能只因心跳或固定 lease 到期就启动第二个维护 agent。
 
@@ -86,11 +86,11 @@ session 是任务归属单位。source 是 invoker 自定的来源命名空间�
 
 | 类别 | 执行模式 | 变更记忆的权限 |
 | --- | --- | --- |
-| maintenance | 一个队列，最多一个执行中的维护工作流 | 经统一 publication 边界提交 |
+| maintenance | 短事务和常规维护分别排队，每个执行槽并发为 1 | 经统一 publication 边界提交 |
 | stale detection | 独立可配置并发池 | 产生检测证据或维护命令 |
 | memory search / resolve | 独立可配置并发池 | 只读检索，写入意图转交维护队列 |
 
-maintenance 的初始并发固定为 1。detector/search 的初始建议上限分别为 2 和 4，属于配置起点，未经性能测量。HTTP 接入和结果投递不占这些 permit。队列达到容量上限时，接受前明确拒绝；已接受任务不因排队时间长而丢弃。一个健康的长维护任务会阻塞后续维护，这是串行执行与无运行时限共同带来的限制，不能用优先级承诺消除。
+短事务槽处理 `stale.publish`、热点、用量及保存请求入库，无需等待模型。常规维护槽执行修复、导航生成和请求处理等任务，从领取任务起限时 120 秒。到期后向下游传递取消信号，待操作退出后记录 `timed_out` 并继续队列。detector/search 的并发分别为 2 和 4。HTTP 接入、结果查询和投递独立于这些执行槽。
 
 repair、主动记忆编写、合并、摘要重写、导航发布和具有语义影响的 stale 状态变更都经过统一记忆写入边界。search 和 detector 可以写独立的 job/evidence/access 元数据，但不能绕过边界修改记忆内容或 head。
 
@@ -115,7 +115,8 @@ extension 为当前 session 建立 HTTP 通知流，接收完整通知和结果�
 | 接口 | 语义 |
 | --- | --- |
 | `POST /v1/jobs` | 提交并返回 202、jobId |
-| `GET /v1/jobs/:id` | 查询执行状态、详细结果或简短记录，不触发通知清理 |
+| `GET /v1/jobs/:id` | 按 job ID 查询执行状态、详细结果或简短记录 |
+| `GET /v1/jobs?source=…&sessionId=…&requestId=…` | 按 session 和幂等键查询同一记录，用于提交回执丢失时恢复 job ID |
 | `GET /v1/sessions/:sessionRef/jobs?after=cursor` | 按 session 分页查询 |
 | `POST /v1/jobs/:id/cancel` | 显式取消 |
 | `GET /v1/sessions/:sessionRef/events` | 发送完整通知及结果，成功发送后清理；支持实时流和有界批量读取 |

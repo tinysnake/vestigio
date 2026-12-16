@@ -56,15 +56,23 @@ export const markStaleParameters = Type.Object({
 		description: "The revision of the summary you actually read (the delivered revision).",
 	}),
 	reason: Type.String({
+		minLength: 1,
+		maxLength: 4096,
 		description: "One short sentence naming the change this summary has not absorbed yet.",
 	}),
 	excerpt: Type.String({
-		description:
-			"The later evidence text. It is bounded and stored next to the event so the warning survives even when history indexing lags.",
+		minLength: 1,
+		maxLength: 200_000,
+		description: "Quote the later user message or tool result verbatim. Include the changed value in the quote.",
 	}),
 	source_message_ids: Type.Optional(Type.Array(Type.String(), {
-		description: "Optional real entry ids from the active branch. If omitted, excerpt must quote a user/tool message verbatim so the tool can locate it.",
+		description: "Optional entry IDs for user messages or tool results on the active branch. The excerpt must occur in at least one cited entry.",
 	})),
+});
+
+export const staleStatusParameters = Type.Object({
+	job_id: Type.Optional(Type.String({ minLength: 1, description: "The job_id returned by memory_mark_stale in this session." })),
+	request_id: Type.Optional(Type.String({ minLength: 1, description: "Use the request_id when you do not have the job_id." })),
 });
 
 export const writeParameters = Type.Object({

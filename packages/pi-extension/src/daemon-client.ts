@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { VestigioClient, type Event, type Kind, type SessionKey } from "@vestigio/client";
+import { DaemonError, VestigioClient, type Event, type Kind, type SessionKey } from "@vestigio/client";
 
 export function sessionOf(ctx: ExtensionContext): SessionKey {
 	return { source: "pi", sessionId: ctx.sessionManager.getSessionId() };
@@ -87,9 +87,32 @@ export class PiDaemon {
 		}
 	}
 
-	async submit(ctx: ExtensionContext, kind: Kind, requestId: string, input: unknown) {
+	async submit(ctx: ExtensionContext, kind: Kind, requestId: string, input: unknown, signal?: AbortSignal) {
+		signal?.throwIfAborted();
 		this.subscribe(ctx);
-		return this.client.submit({ session: sessionOf(ctx), kind, requestId, input });
+		return this.client.submit({ session: sessionOf(ctx), kind, requestId, input }, signal);
+	}
+
+	async staleStatus(ctx: ExtensionContext, lookup: { job_id: string } | { request_id: string }, signal?: AbortSignal) {
+		const current = sessionOf(ctx);
+		const query = "job_id" in lookup ? this.client.get(lookup.job_id, signal) :
+			this.client.getByRequest(current, lookup.request_id, signal);
+		const job = await query.catch((error: unknown) => {
+			if (error instanceof DaemonError && error.status === 404) return undefined;
+			throw error;
+		});
+		const session = job?.session as SessionKey | undefined;
+		if (job?.op !== "stale.publish" || session?.source !== current.source || session.sessionId !== current.sessionId) {
+			return { ...lookup, state: "not_found" };
+		}
+		const detail = job.result as { result?: unknown; error?: string } | undefined;
+		return {
+			job_id: job.jobId, state: job.state,
+			...(job.resultCode === undefined ? {} : { result_code: job.resultCode }),
+			...(detail?.result === undefined ? {} : { result: detail.result }),
+			...(detail?.error === undefined ? {} : { error: detail.error }),
+			...(job.visibility === "summary_only" ? { details_expired: true } : {}),
+		};
 	}
 
 	async run(ctx: ExtensionContext, kind: Kind, requestId: string, input: unknown, signal?: AbortSignal): Promise<unknown> {

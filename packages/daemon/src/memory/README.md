@@ -20,7 +20,7 @@ factory `entry.ts` calls.
 | `request.status` | search | `memory_request_status` tool | no |
 | `hotspot.plan` | search | `input` hook, plan half | no |
 | `detector.run` | detector | `agent_end` stale detector | no |
-| `stale.publish` | maintenance | `memory_mark_stale` tool + detector publication | yes |
+| `stale.publish` | maintenance (short lane) | `memory_mark_stale` submission and detector publication | yes |
 | `resolve.persist` | maintenance | `memory_resolve` persistence half | yes |
 | `nav.run` | maintenance | inline `publishRevision` | yes |
 | `repair.memory` | maintenance | read-time repair (`read-repair.ts`) | yes |
@@ -97,18 +97,12 @@ and history adapter from the environment:
 
 An unconfigured model degrades exactly like the extension: reads still answer,
 writes that need a model report `missing`/`model_not_configured` instead of
-writing a partial model result. Daemon agents use explicit cancellation and
-retain call-count and token limits. Their execution has no wall-clock deadline.
+writing a partial model result. Maintenance runs in two lanes with one slot each. The short lane runs bounded store operations, including stale publication. The other lane runs repair, request processing and other maintenance jobs. A job in that lane gets a 120-second wall-clock deadline from claim, including all its model calls. On expiry the daemon aborts the operation and records `timed_out` after it unwinds. A later repair pass can pick up pending evidence. It can also resume navigation for a repaired revision still waiting for publication.
 
 ## Compatibility notes
 
-- Tool params and result details keep their pi names (`query`, `include_archived`,
-  `uri`, `revision`, `question`, `include_history`, …); `memory_mark_stale`'s
-  four params become one `stale.publish` event (`producer: "agent"`), and the
-  detector's findings become the same event shape (`producer: "detector"`).
-- `memory_mark_stale`'s guards moved with the logic: URI/store-id/project checks
-  live in the caller's operation, the unanchored-value guard lives in
-  `stale.publish` so both producers get it.
+- `memory_mark_stale` resolves evidence against the active pi branch before submission. It sends one `stale.publish` event with `producer: "agent"` and returns the durable job ID. The daemon validates the target and source references and runs the same reason/excerpt guard for agent and detector events.
+- `memory_mark_stale_status` reads `GET /v1/jobs/:id` directly and scopes the result to the current pi session. If a submission receipt was lost, it can use `GET /v1/jobs?source=…&sessionId=…&requestId=…` to recover the accepted job by its idempotency key. A job can succeed at evaluating an event and return a guard rejection in its result. Detailed stale publication results remain available until the result TTL (24 hours by default), even after the terminal notification is delivered.
 - The legacy renderers (`renderSearch`, `renderResolve`, `renderRead`,
   `renderFreshness`, `unanchoredValues`) are ported into `render.ts` rather than
   imported from `pi-extension`, because the daemon must not depend on the

@@ -132,6 +132,7 @@ describe("vestigio extension", () => {
 		expect(handlers.has("tool_execution_end")).toBe(true);
 		expect(handlers.has("model_select")).toBe(true);
 		expect(tools).toContain("memory_mark_stale");
+		expect(tools).toContain("memory_mark_stale_status");
 		expect(tools).toContain("memory_request_retract");
 		expect(tools).not.toContain("memory_update");
 		const result = handlers.get("before_agent_start")!({ systemPrompt: "HOST PROMPT" }, { cwd: dir }) as {
@@ -167,7 +168,8 @@ describe("vestigio extension", () => {
 
 	it("states the one repair path and the answer rule", () => {
 		expect(STALE_MAINTENANCE_INSTRUCTIONS).toContain("You cannot rewrite a stored memory");
-		expect(STALE_MAINTENANCE_INSTRUCTIONS).toContain("repaired at the end of the session");
+		expect(STALE_MAINTENANCE_INSTRUCTIONS).toContain("End-of-turn repair runs separately in the background");
+		expect(STALE_MAINTENANCE_INSTRUCTIONS).toContain("`memory_mark_stale_status`");
 		expect(STALE_MAINTENANCE_INSTRUCTIONS).toContain("never repeat the stale value as current");
 	});
 

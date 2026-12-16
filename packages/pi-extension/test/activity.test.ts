@@ -116,18 +116,17 @@ describe("formatToolEvent", () => {
 		]);
 	});
 
-	it("reports a stale mark as recorded or refused", () => {
-		const payload = { uri: "memory://vestigio/mem-a" };
-		expect(formatToolEvent("stale.publish", payload, { status: "ok", inserted: 1, events: [{ recorded: true }] })).toEqual([
-			line("warn", "marked stale mem-a · recorded"),
-		]);
-		expect(formatToolEvent("stale.publish", payload, { status: "ok", inserted: 0, events: [{ recorded: false }] })).toEqual([
-			line("error", "marked stale mem-a · not recorded · 1 refused"),
-		]);
-	});
 });
 
 describe("formatJobEvent", () => {
+	it("reports the published stale mark or its rejection after the daemon job finishes", () => {
+		expect(formatJobEvent("stale.publish", "succeeded", { inserted: 1, events: [{ recorded: true }] })).toEqual([
+			line("warn", "marked 1 memory(ies) stale · repair pending"),
+		]);
+		expect(formatJobEvent("stale.publish", "succeeded", { inserted: 0, events: [{ recorded: false, reason: "unanchored:9999" }] })).toEqual([
+			line("error", "stale mark rejected · unanchored:9999"),
+		]);
+	});
 	it("shows a detector finding and stays quiet on a clean turn", () => {
 		expect(formatJobEvent("detector.run", "succeeded", { detected: 0 })).toEqual([]);
 		expect(formatJobEvent("detector.run", "succeeded", { detected: 1, publish_pending: 1 })).toEqual([
