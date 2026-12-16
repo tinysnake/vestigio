@@ -132,6 +132,7 @@ describe("vestigio extension", () => {
 		expect(handlers.has("tool_execution_end")).toBe(true);
 		expect(handlers.has("model_select")).toBe(true);
 		expect(tools).toContain("memory_mark_stale");
+		expect(tools).toContain("memory_request_retract");
 		expect(tools).not.toContain("memory_update");
 		const result = handlers.get("before_agent_start")!({ systemPrompt: "HOST PROMPT" }, { cwd: dir }) as {
 			systemPrompt: string;

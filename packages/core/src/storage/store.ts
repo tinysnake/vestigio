@@ -7,6 +7,7 @@ import {
   parseMemory,
   parseMemoryId,
   parseMemoryState,
+  parseMemoryUri,
   parseNavSummary,
   parseProjectActivity,
   parseRevision,
@@ -57,6 +58,11 @@ import {
   type MemoryRequest,
   type MemoryRequestStatus,
 } from "../requests/queue.js";
+import {
+  retractMemoryRequest,
+  type RetractMemoryRequestInput,
+  type RetractMemoryRequestResult,
+} from "../requests/retract.js";
 import { StorageError, isUniqueViolation } from "./errors.js";
 import { applyMigrations, listAppliedMigrations, type AppliedMigration } from "./migrations.js";
 import {
@@ -1727,6 +1733,17 @@ export class MemoryStore {
     at: string;
   }): void {
     this.write(() => setMemoryRequestNavigation(this.db, input));
+  }
+
+  retractMemoryRequest(input: RetractMemoryRequestInput): RetractMemoryRequestResult {
+    const uri = input.uri === undefined ? undefined : parseMemoryUri(input.uri, "$.uri");
+    if (uri !== undefined) {
+      const { storeId } = splitMemoryUri(uri);
+      if (storeId !== this.storeId) {
+        throw new StorageError("store_mismatch", `store ${this.storeId} cannot retract ${uri}`);
+      }
+    }
+    return this.write(() => retractMemoryRequest(this.db, { request_id: input.request_id, uri, at: input.at }));
   }
 
   failMemoryRequest(input: {

@@ -27,6 +27,7 @@ factory `entry.ts` calls.
 | `repair.memories` | maintenance | `agent_end` background repair | yes |
 | `request.write` | maintenance | `memory_request_write` tool | yes |
 | `request.process` | maintenance | `agent_end` request processing | yes |
+| `request.retract` | maintenance | `memory_request_retract` tool | yes |
 | `hotspot.commit` | maintenance | `input` hook, commit half | yes |
 | `session.input` | maintenance | `input` hook, plan + commit in one job | yes |
 | `usage.search_hits` | maintenance | `recordSearchHits` after a search | yes |

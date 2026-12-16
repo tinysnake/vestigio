@@ -287,6 +287,86 @@ describe("memory_request_write", () => {
 	});
 });
 
+describe("memory_request_retract", () => {
+	it("cancels a pending request and reports an unknown request as missing", async () => {
+		const { store, tools, ctx } = setup();
+		const written = await write(tools, ctx);
+		const retract = tools.get("memory_request_retract")!;
+		expect(retract).toBeDefined();
+		const result = await retract.execute(
+			"call-retract",
+			{ request_id: written.details.request_id },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(result.details).toMatchObject({
+			status: "retracted",
+			request_id: written.details.request_id,
+			requests: [{ request_id: written.details.request_id, previous_status: "pending", status: "retracted", memory_uri: null }],
+			memory_uri: null,
+			memory_deleted: false,
+		});
+		expect(result.content[0]!.text).toContain("canceled before any memory was written");
+		expect(store.readMemoryRequest(written.details.request_id as string)?.status).toBe("retracted");
+		expect(store.claimDueMemoryRequest({ now_ms: Date.parse("2030-01-01T00:00:00.000Z"), owner: "w" })).toBeNull();
+		const status = await tools.get("memory_request_status")!.execute(
+			"call-status",
+			{ request_id: written.details.request_id },
+			undefined,
+			undefined,
+			ctx,
+		);
+		expect(status.content[0]!.text).toContain("[retracted]");
+
+		const missing = await retract.execute("call-missing", { request_id: "req-missing" }, undefined, undefined, ctx);
+		expect(missing.details).toMatchObject({ status: "missing", request_id: "req-missing", requests: [], memory_deleted: false });
+		expect(missing.content[0]!.text).toMatch(/^memory_request_retract: /);
+		const rejected = await retract.execute("call-empty", {}, undefined, undefined, ctx);
+		expect(rejected.details).toMatchObject({ status: "rejected", reason: "missing_target" });
+		store.close();
+	});
+
+	it("deletes a saved memory through the tool and is idempotent", async () => {
+		const model = scriptedModel((kind) =>
+			kind === "summary"
+				? { text: JSON.stringify({ body: body("项目统一使用 pnpm 安装依赖，不使用 npm。 [来源:e-10]") }) }
+				: kind === "nav"
+					? { text: JSON.stringify({ nav: "包管理器约定：项目使用 pnpm。" }) }
+					: { text: "{}" },
+		);
+		const { store, state, tools, ctx } = setup({ input: "以后发布前先跑测试", model: model.port });
+		const accepted = await write(tools, ctx, { intent: "发布前必须先运行完整测试" });
+		const report = await processMemoryRequests({
+			state,
+			store,
+			model: model.port,
+			model_id: "scripted",
+			project: PROJECT,
+			at: AT,
+		});
+		expect(report.saved).toBe(1);
+		const requestId = accepted.details.request_id as string;
+		const request = store.readMemoryRequest(requestId)!;
+		expect(store.readMemory(request.memory_uri!)).not.toBeNull();
+		const retract = tools.get("memory_request_retract")!;
+		const result = await retract.execute("call-retract", { uri: request.memory_uri! }, undefined, undefined, ctx);
+		expect(result.details).toMatchObject({
+			status: "retracted",
+			requests: [{ request_id: requestId, previous_status: "saved", status: "retracted", memory_uri: request.memory_uri }],
+			memory_uri: request.memory_uri,
+			memory_deleted: true,
+		});
+		expect(result.content[0]!.text).toContain(`deleted ${request.memory_uri}`);
+		expect(store.readMemory(request.memory_uri!)).toBeNull();
+		const again = await retract.execute("call-retract-again", { request_id: requestId }, undefined, undefined, ctx);
+		expect(again.details).toMatchObject({ status: "retracted", memory_deleted: false });
+		expect(store.readMemoryRequest(requestId)?.status).toBe("retracted");
+		expect(store.integrityCheck().ok).toBe(true);
+		store.close();
+	});
+});
+
 describe("classifySaveDirective", () => {
 	it("does not treat a negated temporary phrase as session-only", () => {
 		expect(classifySaveDirective("记住：这不是临时方案，是项目的长期约定。").kind).toBe("self_contained");

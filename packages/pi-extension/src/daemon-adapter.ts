@@ -16,7 +16,7 @@ import { registerAgentRunRecorder } from "./run-log.js";
 import { loadLedger, persistLedgerDelta } from "./ledger-store.js";
 import { classifySaveDirective, requestedScope, resolveRequestEvidence } from "./request-consent.js";
 import { evidenceFromEntries, sessionEntryText, sourceRefForEntry } from "./session-source.js";
-import { searchParameters, readParameters, resolveParameters, markStaleParameters, writeParameters, statusParameters } from "./tool-parameters.js";
+import { searchParameters, readParameters, resolveParameters, markStaleParameters, writeParameters, statusParameters, retractParameters } from "./tool-parameters.js";
 import { turnOutcome, TurnLog } from "./turn-log.js";
 import type { CommitResult, InjectionPlan } from "@vestigio/core/hotspots";
 
@@ -273,7 +273,11 @@ export function connectPi(pi: ExtensionAPI, config: VestigioConfig, storePath: s
 	}));
 	tool("memory_read", "Read a memory and its freshness evidence.", readParameters, "search", (params) => ({ op: "memory.read", ...params }));
 	tool("memory_resolve", "Answer a recall question from the layered memory: recorded memories first, then the raw session history. Use it when one memory_search was not enough. Budgeted and model-backed.", resolveParameters, "search", (params, context) => ({ op: "memory.resolve", context_handle: context.branch_ref, ...params }));
-	tool("memory_request_status", "Read whether a memory request is pending, saved or merged with a URI, or failed.", statusParameters, "search", (params) => ({ op: "request.status", ...params }));
+	tool("memory_request_status", "Read whether a memory request is pending, saved, merged, failed, rejected, or retracted, with its URI and revision when available.", statusParameters, "search", (params) => ({ op: "request.status", ...params }));
+	tool("memory_request_retract", "Retract or delete a memory written by an agent when the operator asks to undo, retract or delete it. Pass the request_id or the memory uri; a pending request is canceled before save, and an already saved memory is deleted. Then tell the operator what happened.", retractParameters, "maintenance", (params) => {
+		if (params.request_id === undefined && params.uri === undefined) throw new Error("Provide request_id or uri to retract");
+		return { op: "request.retract", ...params };
+	});
 	tool("memory_request_write", "Queue a durable memory on request or for new project guidance that changes a future action. Skip temporary settings, reused rules, and opt-outs. Cite the user's own words or entry IDs. Afterward, tell the user what you submitted and its status.", writeParameters, "maintenance", (params, context) => {
 		const directive = classifySaveDirective(currentInput?.text ?? "");
 		if (directive.kind === "negated" || directive.kind === "temporary") throw new Error("The operator declined or the preference is temporary");

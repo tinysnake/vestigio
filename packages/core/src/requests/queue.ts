@@ -38,7 +38,8 @@ export type MemoryRequestStatus =
   | "saved"
   | "merged"
   | "failed"
-  | "rejected";
+  | "rejected"
+  | "retracted";
 
 export type MemoryRequestEvidence = {
   /** The exact branch entry this request was approved against. */
@@ -105,6 +106,7 @@ const STATUSES: readonly MemoryRequestStatus[] = [
   "merged",
   "failed",
   "rejected",
+  "retracted",
 ];
 
 function str(row: Row, key: string): string {

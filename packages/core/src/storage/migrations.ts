@@ -65,6 +65,11 @@ export const MIGRATIONS: readonly Migration[] = [
     name: "search_events",
     sql: readFileSync(new URL("../../migrations/0008_search_events.sql", import.meta.url), "utf8"),
   },
+  {
+    version: 9,
+    name: "memory_request_retracted",
+    sql: readFileSync(new URL("../../migrations/0009_memory_request_retracted.sql", import.meta.url), "utf8"),
+  },
 ];
 
 /**

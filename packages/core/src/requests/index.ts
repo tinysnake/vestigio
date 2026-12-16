@@ -32,6 +32,12 @@ export type {
   MemoryRequestEvidence,
   MemoryRequestStatus,
 } from "./queue.js";
+export { retractMemoryRequest } from "./retract.js";
+export type {
+  MemoryRequestRetraction,
+  RetractMemoryRequestInput,
+  RetractMemoryRequestResult,
+} from "./retract.js";
 export {
   REQUEST_MAX_CORRECTIONS,
   REQUEST_MAX_OUTPUT_TOKENS,

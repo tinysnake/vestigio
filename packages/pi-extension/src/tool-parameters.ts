@@ -94,3 +94,8 @@ export const statusParameters = Type.Object({
 	request_id: Type.Optional(Type.String({ description: "A request id returned by memory_request_write." })),
 	uri: Type.Optional(Type.String({ description: "The memory URI, once saved or merged." })),
 });
+
+export const retractParameters = Type.Object({
+	request_id: Type.Optional(Type.String({ description: "A request id returned by memory_request_write." })),
+	uri: Type.Optional(Type.String({ description: "The memory URI of the memory to retract or delete." })),
+});
