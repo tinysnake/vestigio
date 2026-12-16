@@ -37,7 +37,7 @@ import {
 import { runDueJobs, type RunDueJobsOutcome } from "@vestigio/core/jobs";
 import { MEMORY_REQUEST_RETRY_MS, composeMemoryRequest, type MemoryRequest } from "@vestigio/core/requests";
 import { persistPendingResolve, repairStaleMemory, type PendingResolvePersistence, type RepairOutcome } from "@vestigio/core/resolver";
-import type { MemoryStore } from "@vestigio/core/storage";
+import { reviseMemory, type MemoryStore } from "@vestigio/core/storage";
 import {
   MemoryContractError,
   asRecord,
@@ -82,6 +82,17 @@ export async function runMaintenanceOp(input: MemoryJobInput, ctx: OpContext): P
       return usageSearchHits(input, ctx);
     case "usage.memory_read":
       return usageMemoryRead(input, ctx);
+    case "admin.archive":
+    case "admin.restore":
+      return adminSetState(input, ctx);
+    case "admin.edit":
+      return adminEdit(input, ctx);
+    case "admin.dismiss_stale":
+      return adminDismissStale(input, ctx);
+    case "admin.delete_memory":
+      return adminDeleteMemory(input, ctx);
+    case "admin.delete_project":
+      return adminDeleteProject(input, ctx);
     default:
       throw new Error(`operation ${input.op} is not a maintenance operation`);
   }
@@ -215,6 +226,138 @@ function parsePendingPersistence(value: unknown): PendingResolvePersistence {
     ...(session_id === undefined ? {} : { session_id }),
     call_index,
   };
+}
+
+/* ------------------------------------------------------------------ admin */
+
+function adminSetState(input: MemoryJobInput, ctx: OpContext): OpOutcome {
+  const uri = parseMemoryUri(requireString(input, "uri", 1024), "$.uri");
+  const at = optionalString(input, "at", 64) ?? ctx.runtime.timestamp();
+  const head = ctx.runtime.store.readMemory(uri);
+  if (head === null) {
+    throw new MemoryContractError("not_found", `memory ${uri} does not exist`);
+  }
+  const target =
+    input.op === "admin.archive" ? "archived" : head.nav === null ? "medium_ready" : "published";
+  const updated = ctx.runtime.store.setMemoryState(uri, target, at);
+  return outcome({
+    result: { status: target, uri, state: updated.state, revision: updated.revision },
+    text: `admin: ${uri} ${target}`,
+  });
+}
+
+function adminEdit(input: MemoryJobInput, ctx: OpContext): OpOutcome {
+  const uri = parseMemoryUri(requireString(input, "uri", 1024), "$.uri");
+  const expected_revision = optionalInteger(input, "expected_revision", 1, Number.MAX_SAFE_INTEGER);
+  if (expected_revision === undefined) {
+    throw new MemoryContractError("invalid_field", "expected_revision is required");
+  }
+  const title = requireString(input, "title", 512).trim();
+  if (title.length === 0) throw new MemoryContractError("invalid_field", "title must not be blank");
+  const keywords = keywordArray(input["keywords"]);
+  const body = requireString(input, "body", 200_000);
+  const rawSources = input["sources"];
+  if (!Array.isArray(rawSources) || rawSources.length === 0 || rawSources.length > 64) {
+    throw new MemoryContractError("invalid_field", "sources must be a non-empty array of at most 64 entries");
+  }
+  const sources = rawSources.map((source) => parseSourceRef(source, ctx.project_id));
+  const ack = stringIds(input["acknowledge_event_ids"]);
+  const at = optionalString(input, "at", 64) ?? ctx.runtime.timestamp();
+  const saved = reviseMemory(ctx.runtime.store, {
+    uri,
+    expected_revision,
+    title,
+    keywords,
+    body,
+    sources,
+    acknowledge_event_ids: ack,
+    at,
+  });
+  return outcome({
+    result: { status: "saved", uri, revision: saved.revision, state: saved.state, nav: saved.nav },
+    text: `admin: saved ${uri} revision ${saved.revision}`,
+  });
+}
+
+function adminDismissStale(input: MemoryJobInput, ctx: OpContext): OpOutcome {
+  const uri = parseMemoryUri(requireString(input, "uri", 1024), "$.uri");
+  const { memoryId } = splitMemoryUri(uri);
+  const eventIds = stringIds(input["event_ids"]);
+  if (eventIds.length === 0) throw new MemoryContractError("invalid_field", "event_ids must not be empty");
+  const reason = requireString(input, "reason", 2000);
+  const at = optionalString(input, "at", 64) ?? ctx.runtime.timestamp();
+  const dismissed = ctx.runtime.store.dismissStaleEvents(memoryId as MemoryId, eventIds, { reason, at });
+  return outcome({
+    result: { status: "dismissed", uri, dismissed_event_ids: dismissed.dismissed_event_ids },
+    text: `admin: dismissed ${dismissed.dismissed_event_ids.length} stale event(s) on ${uri}`,
+  });
+}
+
+function adminDeleteMemory(input: MemoryJobInput, ctx: OpContext): OpOutcome {
+  const uri = parseMemoryUri(requireString(input, "uri", 1024), "$.uri");
+  const at = optionalString(input, "at", 64) ?? ctx.runtime.timestamp();
+  const head = ctx.runtime.store.readMemory(uri);
+  const retracted = ctx.runtime.store.retractMemoryRequest({ uri, at });
+  return outcome({
+    result: {
+      status: retracted.memory_deleted ? "deleted" : "missing",
+      uri,
+      title: head?.title ?? null,
+      memory_deleted: retracted.memory_deleted,
+      requests: retracted.requests,
+    },
+    text: retracted.memory_deleted ? `admin: deleted ${uri}` : `admin: ${uri} was already absent`,
+  });
+}
+
+function adminDeleteProject(input: MemoryJobInput, ctx: OpContext): OpOutcome {
+  const project_id = requireString(input, "project_id", 1024);
+  const confirm_project_id = requireString(input, "confirm_project_id", 1024);
+  const directoryName = project_id.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? project_id;
+  if (confirm_project_id !== project_id && confirm_project_id !== directoryName) {
+    throw new MemoryContractError("confirm_mismatch", "confirm_project_id does not match the project being deleted");
+  }
+  const at = optionalString(input, "at", 64) ?? ctx.runtime.timestamp();
+  const deleted = ctx.runtime.store.deleteProject(project_id, at);
+  return outcome({
+    result: {
+      status: "deleted",
+      project_id,
+      deleted_memories: deleted.deleted_memories,
+      deleted_count: deleted.deleted_memories.length,
+    },
+    text: `admin: deleted project ${project_id} with ${deleted.deleted_memories.length} memories`,
+  });
+}
+
+function keywordArray(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > 64) {
+    throw new MemoryContractError("invalid_field", "keywords must be an array of at most 64 strings");
+  }
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") throw new MemoryContractError("invalid_field", "keywords must be strings");
+    const trimmed = entry.trim();
+    if (trimmed.length === 0 || trimmed.length > 128) {
+      throw new MemoryContractError("invalid_field", "each keyword must be 1-128 characters");
+    }
+    if (!out.includes(trimmed)) out.push(trimmed);
+  }
+  return out;
+}
+
+function stringIds(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > 128) {
+    throw new MemoryContractError("invalid_field", "event id list must be an array of at most 128 strings");
+  }
+  return value.map((entry) => {
+    if (typeof entry !== "string" || entry.length === 0 || entry.length > 256) {
+      throw new MemoryContractError("invalid_field", "event ids must be non-empty strings");
+    }
+    return entry;
+  });
 }
 
 /* -------------------------------------------------------------------- nav */

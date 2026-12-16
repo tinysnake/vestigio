@@ -1,0 +1,47 @@
+{
+  "name": "@vestigio/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "preview": "vp preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@floating-ui/react": "^0.27.20",
+    "@fontsource-variable/instrument-sans": "^5.3.1",
+    "@ibm/plex-mono": "^2.5.0",
+    "@luzixu/mi-sans": "^0.1.2",
+    "@tanstack/react-router": "1.171.0",
+    "@tanstack/react-start": "1.170.1",
+    "@vestigio/client": "workspace:*",
+    "@vestigio/config": "workspace:*",
+    "@vestigio/core": "workspace:*",
+    "@vestigio/daemon": "workspace:*",
+    "clsx": "^2.1.1",
+    "inter-ui": "^4.1.1",
+    "lucide-react": "^1.91.0",
+    "motion": "^15.0.2",
+    "nitro": "3.0.260610-beta",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "tailwind-merge": "^3.7.3",
+    "tinykeys": "^4.0.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.1",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.0.1",
+    "tailwindcss": "^4.3.1",
+    "typescript": "^7.0.2",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
+    "vite-plus": "1.10.0",
+    "vitest": "^5.1.0"
+  }
+}

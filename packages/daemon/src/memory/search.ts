@@ -11,6 +11,7 @@ import type { MemoryRequest } from "@vestigio/core/requests";
 import { layeredSearch, readMemoryResult, type LayeredSearchInput } from "@vestigio/core/retrieval";
 import { MAX_HISTORY_PATHS, withProjectAliases } from "@vestigio/core/project";
 import { resolveMemory, searchWithRecovery } from "@vestigio/core/resolver";
+import { readAdminMemoryDetail, readAdminOverview } from "@vestigio/core/storage";
 import {
   optionalAbsolutePaths,
   optionalBoolean,
@@ -47,9 +48,27 @@ export async function runReadOp(input: MemoryJobInput, ctx: OpContext): Promise<
       return requestStatus(input as RequestStatusInput, ctx);
     case "hotspot.plan":
       return plan(input, ctx);
+    case "admin.overview":
+      return adminOverview(ctx);
+    case "admin.memory":
+      return adminMemory(input, ctx);
     default:
       return invalid(`operation ${input.op} is not read-only`);
   }
+}
+
+function adminOverview(ctx: OpContext): OpOutcome {
+  const overview = readAdminOverview(ctx.runtime.store);
+  return outcome({ result: overview, text: `admin overview: ${overview.memories.length} memories in ${overview.projects.length} projects` });
+}
+
+function adminMemory(input: MemoryJobInput, ctx: OpContext): OpOutcome {
+  const uri = requireString(input, "uri", 1024);
+  const detail = readAdminMemoryDetail(ctx.runtime.store, uri);
+  if (detail === null) {
+    return outcome({ result: { status: "missing", uri }, text: `admin memory: ${uri} not found` });
+  }
+  return outcome({ result: detail, text: `admin memory: ${detail.memory.title}` });
 }
 
 function projectOf(input: Record<string, unknown>, ctx: OpContext): string {

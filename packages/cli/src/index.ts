@@ -12,9 +12,11 @@
  * failure of the command.
  */
 
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, normalize, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import type { MemoryUri, Scope } from "@vestigio/core";
 import { layeredSearch, readMemoryResult, type HistoryPort } from "@vestigio/core/retrieval";
@@ -56,7 +58,9 @@ Usage:
   vestigio projects move <from> <to> [--db <path>] [--json]
   vestigio resolve [--db <path>] (--project <abs path> | --global) --question <text> [options]
   vestigio stats  [--db <path>] [--project <abs path> | --global] [--days <n>] [--json]
+  vestigio web    [--db <path>] [--port <n>]
   vestigio jobs run [--db <path>] [--limit <1..20>] [options]
+  vestigio web    [--db <path>] [--port <n>]
   vestigio stop   [--db <path>]
   vestigio --help
 
@@ -93,6 +97,12 @@ Projects options:
 
   An id printed here is the only id a store call may use; never construct one
   from a path.
+
+Web options:
+  Starts the local memory viewer on 127.0.0.1 and serves the built web app
+  from packages/web. All reads and writes go through the daemon; the web process
+  never opens SQLite. Stops on Ctrl-C; the daemon keeps running.
+  --port <n>               Port to listen on (default 4400).
 
 Stats options:
   --days <1..3650>         Window in days, ending now (default 30).
@@ -221,6 +231,7 @@ const VALUE_FLAGS = new Set([
   "after",
   "interval",
   "count",
+  "port",
 ]);
 
 const BOOLEAN_FLAGS = new Set(["global", "archived", "history", "history-read", "json", "help", "once"]);
@@ -804,6 +815,45 @@ async function runWatch(context: CommandContext): Promise<number> {
   }
 }
 
+async function runWeb(context: CommandContext): Promise<number> {
+  noExtraPositionals(context.parsed, "web");
+  const storePath = databasePath(context.parsed);
+  const port = integerFlag(context.parsed, "port", 1, 65535) ?? 4400;
+  const entry = fileURLToPath(new URL("../../web/.output/server/index.mjs", import.meta.url));
+  if (!existsSync(entry)) {
+    throw new Error(
+      `the web app is not built (missing ${entry}); run \`pnpm --filter @vestigio/web build\` first`,
+    );
+  }
+  context.io.out(`Vestigio web: http://127.0.0.1:${port}\n`);
+  const child = spawn(process.execPath, [entry], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      NITRO_HOST: "127.0.0.1",
+      NITRO_PORT: String(port),
+      PORT: String(port),
+      HOST: "127.0.0.1",
+      VESTIGIO_WEB_DB: storePath,
+      VESTIGIO_MIGRATIONS_DIR: fileURLToPath(new URL("../../core/migrations", import.meta.url)),
+    },
+  });
+  const forward = (signal: NodeJS.Signals) => {
+    if (!child.killed) child.kill(signal);
+  };
+  process.once("SIGINT", forward);
+  process.once("SIGTERM", forward);
+  return await new Promise<number>((resolve) => {
+    child.once("error", (error) => {
+      context.io.err(`error: ${error.message}\n`);
+      resolve(1);
+    });
+    child.once("exit", (code, signal) => {
+      resolve(code ?? (signal === null ? 1 : 0));
+    });
+  });
+}
+
 async function runStop(context: CommandContext): Promise<number> {
   noExtraPositionals(context.parsed, "stop");
   const stopped = await daemonClient(context).stop();
@@ -1066,6 +1116,8 @@ export async function main(
         return await runReceive(context);
       case "watch":
         return await runWatch(context);
+      case "web":
+        return await runWeb(context);
       case "stop":
         return await runStop(context);
       default:

@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 const SOURCE_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".sh"]);
-const SKIP_DIRECTORIES = new Set(["node_modules", "dist", "out", "coverage", ".git", ".t3", ".next", ".turbo"]);
+const SKIP_DIRECTORIES = new Set(["node_modules", "dist", "out", "coverage", ".git", ".t3", ".next", ".turbo", ".output", ".nitro", ".tanstack"]);
 /** Files whose daemon-looking strings are fixtures or the patterns themselves. */
 const EXEMPT_FILES = new Set(["scripts/lint-daemon-lifecycle.mjs", "scripts/lint-daemon-lifecycle.test.mjs"]);
 

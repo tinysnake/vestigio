@@ -179,6 +179,12 @@ export type StaleEventSummary = {
   branch_ref: string | null;
   producer: StaleProducer;
   created_at: string;
+  /** Set when a later revision answered the event; an acknowledged event is no longer pending. */
+  acknowledged_at?: string | null;
+  acknowledged_revision?: Revision | null;
+  /** Set once a human dismissed the event; a dismissed event is no longer pending. */
+  dismissed_at?: string | null;
+  dismiss_reason?: string | null;
 };
 
 export type MemoryCard = {

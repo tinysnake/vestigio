@@ -1006,6 +1006,88 @@ export class MemoryStore {
     return true;
   }
 
+  /** Revision count per memory id, for the admin list. */
+  countRevisionsByMemory(): Map<string, number> {
+    this.assertOpen();
+    const counts = new Map<string, number>();
+    for (const row of this.db.prepare("SELECT memory_id, COUNT(*) AS n FROM memories GROUP BY memory_id").all()) {
+      counts.set(str(row, "memory_id"), num(row, "n"));
+    }
+    return counts;
+  }
+
+  /** Pending stale event count per memory id, for the admin list. */
+  countPendingStaleByMemory(): Map<string, number> {
+    this.assertOpen();
+    const counts = new Map<string, number>();
+    for (const row of this.db
+      .prepare("SELECT memory_id, COUNT(*) AS n FROM stale_events WHERE acknowledged_at IS NULL AND dismissed_at IS NULL GROUP BY memory_id")
+      .all()) {
+      counts.set(str(row, "memory_id"), num(row, "n"));
+    }
+    return counts;
+  }
+
+  /** Every stored usage event for one memory, newest first. Admin read path only. */
+  usageEventsForMemory(memoryId: MemoryId, limit = 500): UsageEvent[] {
+    this.assertOpen();
+    return this.db
+      .prepare(
+        `SELECT event_id, memory_id, revision, kind, channel, session_id, input_id, at, dedup_key
+           FROM usage_events WHERE memory_id = ? ORDER BY at DESC, event_id DESC LIMIT ?`,
+      )
+      .all(memoryId, limit)
+      .map(
+        (row): UsageEvent => ({
+          event_id: str(row, "event_id"),
+          memory_id: str(row, "memory_id") as MemoryId,
+          revision: num(row, "revision"),
+          kind: str(row, "kind") as UsageEvent["kind"],
+          channel: str(row, "channel") as UsageEvent["channel"],
+          session_id: str(row, "session_id"),
+          input_id: str(row, "input_id"),
+          at: str(row, "at"),
+          dedup_key: str(row, "dedup_key"),
+        }),
+      );
+  }
+
+  /** Usage totals per channel and kind for one memory. */
+  usageEventsForMemoryByChannel(memoryId: MemoryId): { kind: UsageEvent["kind"]; channel: UsageEvent["channel"]; count: number }[] {
+    this.assertOpen();
+    return this.db
+      .prepare(
+        `SELECT kind, channel, COUNT(*) AS n FROM usage_events
+          WHERE memory_id = ? GROUP BY kind, channel ORDER BY kind, channel`,
+      )
+      .all(memoryId)
+      .map((row) => ({
+        kind: str(row, "kind") as UsageEvent["kind"],
+        channel: str(row, "channel") as UsageEvent["channel"],
+        count: num(row, "n"),
+      }));
+  }
+
+  /** Recent deliveries of one memory into model context, newest first. */
+  listInjectionReceipts(memoryId: MemoryId, limit = 200): InjectionReceipt[] {
+    this.assertOpen();
+    return this.db
+      .prepare(
+        `SELECT store_id, session_id, branch_ref, input_id, memory_id, revision, committed_at
+           FROM injection_receipts WHERE memory_id = ? ORDER BY committed_at DESC LIMIT ?`,
+      )
+      .all(memoryId, limit)
+      .map((row) => ({
+        store_id: str(row, "store_id") as InjectionReceipt["store_id"],
+        session_id: str(row, "session_id"),
+        branch_ref: str(row, "branch_ref"),
+        input_id: str(row, "input_id"),
+        memory_id: str(row, "memory_id") as MemoryId,
+        revision: num(row, "revision"),
+        committed_at: str(row, "committed_at"),
+      }));
+  }
+
   /** Insert a usage event. Returns false when the deterministic event_id was already stored. */
   recordUsageEvent(event: UsageEvent): boolean {
     const parsed = parseUsageEvent(event);
@@ -1328,7 +1410,7 @@ export class MemoryStore {
     this.assertOpen();
     const row = this.db
       .prepare(
-        "SELECT COUNT(*) AS n FROM stale_events WHERE memory_id = ? AND acknowledged_at IS NULL",
+        "SELECT COUNT(*) AS n FROM stale_events WHERE memory_id = ? AND acknowledged_at IS NULL AND dismissed_at IS NULL",
       )
       .get(memoryId);
     return row === undefined ? 0 : num(row, "n");
@@ -1386,7 +1468,7 @@ export class MemoryStore {
       if (ackIds.length > 0) {
         const acknowledge = this.db.prepare(
           `UPDATE stale_events SET acknowledged_at = ?, acknowledged_revision = ?
-            WHERE event_id = ? AND memory_id = ? AND acknowledged_at IS NULL`,
+            WHERE event_id = ? AND memory_id = ? AND acknowledged_at IS NULL AND dismissed_at IS NULL`,
         );
         for (const eventId of ackIds) {
           acknowledge.run(at, memory.revision, eventId, memoryId);
@@ -1403,6 +1485,101 @@ export class MemoryStore {
         ...(job === undefined ? {} : { job }),
         acknowledged_event_ids: ackIds,
       };
+    });
+  }
+
+  /**
+   * Dismiss pending stale events without rewriting the memory. Dismissal is
+   * terminal: the row keeps its evidence for audit, leaves the pending set and
+   * can no longer be acknowledged by a later summary update.
+   */
+  dismissStaleEvents(
+    memoryId: MemoryId,
+    eventIds: readonly string[],
+    input: { reason: string; at: string },
+  ): { dismissed_event_ids: string[] } {
+    this.assertOpen();
+    const reason = parseReasonText(input.reason);
+    const at = parseTimestamp(input.at, "$.at");
+    const wanted = [...new Set(eventIds)];
+    if (wanted.length === 0) {
+      throw new StorageError("invalid_input", "dismiss requires at least one event id");
+    }
+    return this.write(() => {
+      const pending = new Set(this.selectPendingStaleEventRows(memoryId).map((row) => str(row, "event_id")));
+      for (const eventId of wanted) {
+        if (!pending.has(eventId)) {
+          throw new StorageError(
+            "stale_unknown_event",
+            `${eventId} is not a pending stale event of ${memoryId}`,
+          );
+        }
+      }
+      const dismiss = this.db.prepare(
+        `UPDATE stale_events SET dismissed_at = ?, dismiss_reason = ?
+          WHERE event_id = ? AND memory_id = ? AND acknowledged_at IS NULL AND dismissed_at IS NULL`,
+      );
+      for (const eventId of wanted) dismiss.run(at, reason, eventId, memoryId);
+      return { dismissed_event_ids: wanted };
+    });
+  }
+
+  /**
+   * One memory's rows, every revision, in the order the retraction path uses.
+   * alsoRetractRequests closes memory_requests rows pointing at the memory.
+   */
+  private deleteMemoryRows(memoryId: string, at: string | null): void {
+    if (at !== null) {
+      const requests = this.db.prepare("SELECT request_id FROM memory_requests WHERE memory_uri IN (SELECT uri FROM memories WHERE memory_id = ?)").all(memoryId);
+      const retract = this.db.prepare(
+        `UPDATE memory_requests SET status = 'retracted', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+          WHERE request_id = ? AND status != 'retracted'`,
+      );
+      for (const row of requests) retract.run(at, str(row, "request_id"));
+    }
+    for (const sql of [
+      "DELETE FROM memory_fts_active WHERE memory_id = ?",
+      "DELETE FROM memory_fts_archived WHERE memory_id = ?",
+      "DELETE FROM sources WHERE memory_id = ?",
+      "DELETE FROM memories WHERE memory_id = ?",
+      "DELETE FROM memory_heads WHERE memory_id = ?",
+      "DELETE FROM usage_events WHERE memory_id = ?",
+      "DELETE FROM injection_receipts WHERE memory_id = ?",
+      "DELETE FROM hotspot_memberships WHERE memory_id = ?",
+      "DELETE FROM stale_event_sources WHERE event_id IN (SELECT event_id FROM stale_events WHERE memory_id = ?)",
+      "DELETE FROM stale_events WHERE memory_id = ?",
+      "DELETE FROM summary_jobs WHERE memory_id = ?",
+      "DELETE FROM resolve_versions WHERE memory_id = ?",
+      "DELETE FROM search_reads WHERE memory_id = ?",
+    ]) {
+      this.db.prepare(sql).run(memoryId);
+    }
+  }
+
+  /**
+   * Delete a project: every memory in its project scope (active and archived,
+   * all revisions), the project activity clock, and any request still queued
+   * for it. Session history and telemetry rows outside memory storage stay.
+   */
+  deleteProject(projectId: string, at: string): { project_id: string; deleted_memories: MemoryId[] } {
+    this.assertOpen();
+    const ts = parseTimestamp(at, "$.at");
+    return this.write(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT memory_id FROM memories WHERE scope_kind = 'project' AND project_id = ?`,
+        )
+        .all(projectId);
+      const ids = [...new Set(rows.map((row) => str(row, "memory_id")))] as MemoryId[];
+      for (const id of ids) this.deleteMemoryRows(id, ts);
+      this.db
+        .prepare(
+          `UPDATE memory_requests SET status = 'retracted', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+            WHERE project_id = ? AND memory_uri IS NULL AND status IN ('pending', 'processing')`,
+        )
+        .run(ts, projectId);
+      this.db.prepare("DELETE FROM project_activity WHERE project_id = ?").run(projectId);
+      return { project_id: projectId, deleted_memories: ids };
     });
   }
 
@@ -1887,7 +2064,7 @@ export class MemoryStore {
     return this.db
       .prepare(
         `SELECT * FROM stale_events
-          WHERE memory_id = ? AND acknowledged_at IS NULL
+          WHERE memory_id = ? AND acknowledged_at IS NULL AND dismissed_at IS NULL
           ORDER BY created_at ASC, event_id ASC`,
       )
       .all(memoryId);
@@ -1936,6 +2113,10 @@ export class MemoryStore {
       branch_ref: strOrNull(row, "branch_ref"),
       producer: parseStaleProducer(str(row, "producer")),
       created_at: str(row, "created_at"),
+      acknowledged_at: strOrNull(row, "acknowledged_at"),
+      acknowledged_revision: row["acknowledged_revision"] === null || row["acknowledged_revision"] === undefined ? null : num(row, "acknowledged_revision"),
+      dismissed_at: strOrNull(row, "dismissed_at"),
+      dismiss_reason: strOrNull(row, "dismiss_reason"),
     };
   }
 
@@ -2175,4 +2356,13 @@ export function openStore(options: OpenStoreOptions): MemoryStore {
     }
   }
   return new MemoryStore(db, storeId, options.path);
+}
+
+/** Non-empty dismiss reason, trimmed and bounded; invalid text is a contract error. */
+function parseReasonText(value: unknown): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (text.length === 0) {
+    throw new StorageError("invalid_input", "dismiss reason is required");
+  }
+  return text.slice(0, 2000);
 }

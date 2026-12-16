@@ -5,6 +5,10 @@ export type { AppliedMigration, Migration } from "./migrations.js";
 export { buildMatchQuery, normalizeForIndex } from "./tokenize.js";
 export type { MatchMode } from "./tokenize.js";
 export { DEFAULT_BUSY_TIMEOUT_MS, DEFAULT_STORE_ID, MemoryStore, openStore } from "./store.js";
+export { readAdminOverview, readAdminMemoryDetail, reviseMemory, scopeKey } from "./admin.js";
+export type { AdminMemoryDetail, AdminMemorySummary, AdminOverview, AdminProject, AdminScope } from "./admin.js";
+export { readMemoryDetail } from "./detail.js";
+export type { MemoryDetail } from "./detail.js";
 export {
   MAX_FRESHNESS_PENDING,
   MAX_FRESHNESS_SOURCES,

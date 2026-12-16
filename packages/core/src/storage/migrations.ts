@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import { resealContentHashes } from "./rows.js";
 import { normalizeForIndex } from "./tokenize.js";
@@ -22,53 +24,114 @@ export type AppliedMigration = {
  * transaction, and recorded in `schema_migrations`; re-running an already
  * applied list is a no-op.
  */
+
+const MIGRATION_FILES = [
+  "0001_initial.sql",
+  "0002_summary_jobs.sql",
+  "0003_stale_events.sql",
+  "0004_memory_requests.sql",
+  "0005_memory_title_format.sql",
+  "0006_memory_content_hash.sql",
+  "0007_turn_events.sql",
+  "0008_search_events.sql",
+  "0009_memory_request_retracted.sql",
+  "0010_stale_events_dismissal.sql",
+] as const;
+
+let migrationsDir: string | null | undefined;
+
+/**
+ * Locate the SQL directory. Running from source it sits beside this module;
+ * inside a server bundle the relative URL points nowhere, so fall back to the
+ * directory named by the launcher or the nearest checkout above the cwd.
+ */
+function resolveMigrationsDir(): string | null {
+  if (migrationsDir !== undefined) return migrationsDir;
+  const named = process.env["VESTIGIO_MIGRATIONS_DIR"];
+  if (named !== undefined && named.length > 0 && existsSync(join(named, MIGRATION_FILES[0]))) {
+    migrationsDir = named;
+    return named;
+  }
+  const fromModule = fileURLToPath(new URL("../../migrations/", import.meta.url));
+  if (existsSync(join(fromModule, MIGRATION_FILES[0]))) {
+    migrationsDir = fromModule;
+    return fromModule;
+  }
+  let current = process.cwd();
+  for (let depth = 0; depth < 12; depth += 1) {
+    const candidate = join(current, "packages", "core", "migrations");
+    if (existsSync(join(candidate, MIGRATION_FILES[0]))) {
+      migrationsDir = candidate;
+      return candidate;
+    }
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  migrationsDir = null;
+  return null;
+}
+
+function readMigrationSql(file: string): string {
+  const dir = resolveMigrationsDir();
+  if (dir === null) {
+    throw new Error(`cannot locate migrations directory for ${file}; set VESTIGIO_MIGRATIONS_DIR`);
+  }
+  return readFileSync(join(dir, file), "utf8");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
     name: "initial",
-    sql: readFileSync(new URL("../../migrations/0001_initial.sql", import.meta.url), "utf8"),
+    sql: readMigrationSql("0001_initial.sql"),
   },
   {
     version: 2,
     name: "summary_jobs",
-    sql: readFileSync(new URL("../../migrations/0002_summary_jobs.sql", import.meta.url), "utf8"),
+    sql: readMigrationSql("0002_summary_jobs.sql"),
   },
   {
     version: 3,
     name: "stale_events",
-    sql: readFileSync(new URL("../../migrations/0003_stale_events.sql", import.meta.url), "utf8"),
+    sql: readMigrationSql("0003_stale_events.sql"),
   },
   {
     version: 4,
     name: "memory_requests",
-    sql: readFileSync(new URL("../../migrations/0004_memory_requests.sql", import.meta.url), "utf8"),
+    sql: readMigrationSql("0004_memory_requests.sql"),
   },
   {
     version: 5,
     name: "memory_title_format",
-    sql: readFileSync(new URL("../../migrations/0005_memory_title_format.sql", import.meta.url), "utf8"),
+    sql: readMigrationSql("0005_memory_title_format.sql"),
     run: rewriteMemoryTitles,
   },
   {
     version: 6,
     name: "memory_content_hash",
-    sql: readFileSync(new URL("../../migrations/0006_memory_content_hash.sql", import.meta.url), "utf8"),
+    sql: readMigrationSql("0006_memory_content_hash.sql"),
     run: resealContentHashes,
   },
   {
     version: 7,
     name: "turn_events",
-    sql: readFileSync(new URL("../../migrations/0007_turn_events.sql", import.meta.url), "utf8"),
+    sql: readMigrationSql("0007_turn_events.sql"),
   },
   {
     version: 8,
     name: "search_events",
-    sql: readFileSync(new URL("../../migrations/0008_search_events.sql", import.meta.url), "utf8"),
+    sql: readMigrationSql("0008_search_events.sql"),
   },
   {
     version: 9,
     name: "memory_request_retracted",
-    sql: readFileSync(new URL("../../migrations/0009_memory_request_retracted.sql", import.meta.url), "utf8"),
+    sql: readMigrationSql("0009_memory_request_retracted.sql"),
+  },
+  {
+    version: 10,
+    name: "stale_events_dismissal",
+    sql: readMigrationSql("0010_stale_events_dismissal.sql"),
   },
 ];
 
