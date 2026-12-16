@@ -41,3 +41,8 @@ export type {
   MemoryRequestEvidence,
   MemoryRequestStatus,
 } from "../requests/queue.js";
+export type {
+  MemoryRequestRetraction,
+  RetractMemoryRequestInput,
+  RetractMemoryRequestResult,
+} from "../requests/retract.js";
