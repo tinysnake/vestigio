@@ -27,6 +27,9 @@ export const MEMORY_OPS = [
   "memory.resolve",
   "request.status",
   "hotspot.plan",
+  // Admin viewer reads.
+  "admin.overview",
+  "admin.memory",
   // Turn-evidence detector: one bounded model call, no storage write.
   "detector.run",
   // Every write, serialized behind the maintenance slot.
@@ -42,6 +45,13 @@ export const MEMORY_OPS = [
   "session.input",
   "usage.search_hits",
   "usage.memory_read",
+  // Admin viewer writes.
+  "admin.archive",
+  "admin.restore",
+  "admin.edit",
+  "admin.dismiss_stale",
+  "admin.delete_memory",
+  "admin.delete_project",
 ] as const;
 
 export type MemoryOp = typeof MEMORY_OPS[number];
@@ -53,6 +63,8 @@ export const OP_KINDS: Readonly<Record<MemoryOp, Kind>> = {
   "memory.resolve": "search",
   "request.status": "search",
   "hotspot.plan": "search",
+  "admin.overview": "search",
+  "admin.memory": "search",
   "detector.run": "detector",
   "stale.publish": "maintenance",
   "resolve.persist": "maintenance",
@@ -66,6 +78,12 @@ export const OP_KINDS: Readonly<Record<MemoryOp, Kind>> = {
   "session.input": "maintenance",
   "usage.search_hits": "maintenance",
   "usage.memory_read": "maintenance",
+  "admin.archive": "maintenance",
+  "admin.restore": "maintenance",
+  "admin.edit": "maintenance",
+  "admin.dismiss_stale": "maintenance",
+  "admin.delete_memory": "maintenance",
+  "admin.delete_project": "maintenance",
 };
 
 export function isMemoryOp(value: unknown): value is MemoryOp {
@@ -384,7 +402,62 @@ export type MemoryOpInput =
   | HotspotCommitInput
   | SessionInputInput
   | UsageSearchHitsInput
-  | UsageMemoryReadInput;
+  | UsageMemoryReadInput
+  | AdminOverviewInput
+  | AdminMemoryInput
+  | AdminArchiveInput
+  | AdminEditInput
+  | AdminDismissStaleInput
+  | AdminDeleteMemoryInput
+  | AdminDeleteProjectInput;
+
+export type AdminOverviewInput = {
+  op: "admin.overview";
+};
+
+export type AdminMemoryInput = {
+  op: "admin.memory";
+  uri: string;
+};
+
+export type AdminArchiveInput = {
+  op: "admin.archive" | "admin.restore";
+  uri: string;
+  at?: string | undefined;
+};
+
+export type AdminEditInput = {
+  op: "admin.edit";
+  uri: string;
+  expected_revision: number;
+  title: string;
+  keywords: string[];
+  body: string;
+  sources: Record<string, unknown>[];
+  acknowledge_event_ids?: string[] | undefined;
+  at?: string | undefined;
+};
+
+export type AdminDismissStaleInput = {
+  op: "admin.dismiss_stale";
+  uri: string;
+  event_ids: string[];
+  reason: string;
+  at?: string | undefined;
+};
+
+export type AdminDeleteMemoryInput = {
+  op: "admin.delete_memory";
+  uri: string;
+  at?: string | undefined;
+};
+
+export type AdminDeleteProjectInput = {
+  op: "admin.delete_project";
+  project_id: string;
+  confirm_project_id: string;
+  at?: string | undefined;
+};
 
 /* ---------------------------------------------------------------- validation */
 

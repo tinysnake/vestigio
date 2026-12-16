@@ -126,11 +126,11 @@ function call(
 
 test("every operation maps to exactly one job kind", () => {
 	expect(Object.keys(OP_KINDS).sort()).toEqual([...MEMORY_OPS].sort());
-	for (const op of ["memory.search", "memory.read", "memory.resolve", "request.status", "hotspot.plan"] as const) {
+	for (const op of ["memory.search", "memory.read", "memory.resolve", "request.status", "hotspot.plan", "admin.overview", "admin.memory"] as const) {
 		expect(kindOfOp(op)).toBe("search");
 	}
 	expect(kindOfOp("detector.run")).toBe("detector");
-	for (const op of MEMORY_OPS.filter((candidate) => !["memory.search", "memory.read", "memory.resolve", "request.status", "hotspot.plan", "detector.run"].includes(candidate))) {
+	for (const op of MEMORY_OPS.filter((candidate) => !["memory.search", "memory.read", "memory.resolve", "request.status", "hotspot.plan", "admin.overview", "admin.memory", "detector.run"].includes(candidate))) {
 		expect(kindOfOp(op)).toBe("maintenance");
 	}
 });
@@ -791,4 +791,77 @@ test("a detector finding becomes a publication dependency, never an inline write
 		},
 		{ model },
 	);
+});
+
+test("admin ops archive, edit, restore and delete a memory through the maintenance slot", async () => {
+	await harness(async (store, handler) => {
+		const memory = seed(store);
+		const archived = await call(handler, "maintenance", { op: "admin.archive", uri: memory.uri });
+		expect((archived.result as { state: string }).state).toBe("archived");
+		expect(store.readMemory(memory.uri)?.state).toBe("archived");
+
+		const body = "人工改写后的部署说明，端口改为 9090。".repeat(40);
+		const edited = await call(handler, "maintenance", {
+			op: "admin.edit",
+			uri: memory.uri,
+			expected_revision: 1,
+			title: "部署端口",
+			keywords: ["部署", "9090"],
+			body,
+			sources: [sourceRef()],
+			acknowledge_event_ids: [],
+		});
+		expect(edited.result).toMatchObject({ status: "saved", revision: 2, state: "medium_ready" });
+		expect(store.readMemory(memory.uri, 1)?.medium.body).toContain("8080");
+
+		const restored = await call(handler, "maintenance", { op: "admin.restore", uri: memory.uri });
+		expect((restored.result as { state: string }).state).toBe("medium_ready");
+		expect(store.readMemory(memory.uri)?.state).toBe("medium_ready");
+
+		const deleted = await call(handler, "maintenance", { op: "admin.delete_memory", uri: memory.uri });
+		expect(deleted.result).toMatchObject({ status: "deleted", memory_deleted: true });
+		expect(store.readMemory(memory.uri)).toBeNull();
+	});
+});
+
+test("admin.dismiss_stale hides a pending event and admin.delete_project needs the matching confirmation", async () => {
+	await harness(async (store, handler) => {
+		const memory = seed(store);
+		const published = store.markStale({
+			memory_id: memory.memory_id,
+			observed_revision: 1,
+			reason: "port moved",
+			excerpt: "the port moved to 9090",
+			sources: [sourceRef()],
+			producer: "agent",
+		});
+		const dismissed = await call(handler, "maintenance", {
+			op: "admin.dismiss_stale",
+			uri: memory.uri,
+			event_ids: [published.event.event_id],
+			reason: "仍然正确的部署约束",
+		});
+		expect(dismissed.result).toMatchObject({ status: "dismissed", dismissed_event_ids: [published.event.event_id] });
+		expect(store.countPendingStaleEvents(memory.memory_id)).toBe(0);
+
+		await expect(
+			call(handler, "maintenance", { op: "admin.delete_project", project_id: PROJECT, confirm_project_id: "other" }),
+		).rejects.toThrow(/confirm_project_id/);
+		expect(store.readMemory(memory.uri)).not.toBeNull();
+		const removed = await call(handler, "maintenance", { op: "admin.delete_project", project_id: PROJECT, confirm_project_id: PROJECT });
+		expect(removed.result).toMatchObject({ status: "deleted", project_id: PROJECT, deleted_count: 1 });
+		expect(store.readMemory(memory.uri)).toBeNull();
+	});
+});
+
+test("admin.overview and admin.memory answer from the read slot", async () => {
+	await harness(async (store, handler) => {
+		const memory = seed(store);
+		const overview = await call(handler, "search", { op: "admin.overview" });
+		expect(overview.result).toMatchObject({ counts: { all: 1, published: 1 } });
+		const detail = await call(handler, "search", { op: "admin.memory", uri: memory.uri });
+		expect(detail.result).toMatchObject({ memory: { uri: memory.uri, title: "部署脚本默认端口" } });
+		const missing = await call(handler, "search", { op: "admin.memory", uri: "memory://vestigio/mem-nope" });
+		expect(missing.result).toMatchObject({ status: "missing" });
+	});
 });

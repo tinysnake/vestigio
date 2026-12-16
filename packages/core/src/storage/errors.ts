@@ -16,6 +16,7 @@ export type StorageErrorCode =
   | "row_corrupt"
   | "invariant_violation"
   | "write_failed"
+  | "invalid_input"
   | "closed";
 
 export class StorageError extends Error {

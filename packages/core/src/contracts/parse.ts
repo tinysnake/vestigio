@@ -449,6 +449,22 @@ export function parseStaleEventSummary(value: unknown, path = "$"): StaleEventSu
     branch_ref: readNullableString(readField(record, "branch_ref", path), `${path}.branch_ref`),
     producer: parseStaleProducer(readField(record, "producer", path), `${path}.producer`),
     created_at: parseTimestamp(readField(record, "created_at", path), `${path}.created_at`),
+    acknowledged_at:
+      record["acknowledged_at"] === undefined || record["acknowledged_at"] === null
+        ? null
+        : parseTimestamp(record["acknowledged_at"], `${path}.acknowledged_at`),
+    acknowledged_revision:
+      record["acknowledged_revision"] === undefined || record["acknowledged_revision"] === null
+        ? null
+        : parseRevision(record["acknowledged_revision"], `${path}.acknowledged_revision`),
+    dismissed_at:
+      record["dismissed_at"] === undefined || record["dismissed_at"] === null
+        ? null
+        : parseTimestamp(record["dismissed_at"], `${path}.dismissed_at`),
+    dismiss_reason:
+      record["dismiss_reason"] === undefined || record["dismiss_reason"] === null
+        ? null
+        : readNonEmptyString(record["dismiss_reason"], `${path}.dismiss_reason`),
   };
 }
 

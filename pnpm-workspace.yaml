@@ -1,2 +1,8 @@
 packages:
   - "packages/*"
+allowBuilds:
+  "@google/genai": true
+  "@ibm/plex-mono": true
+  protobufjs: true
+  esbuild: true
+  lightningcss: true

@@ -6,3 +6,9 @@ eval/memory/out/
 eval/live/runs/
 eval/live/*.local.json
 *.log
+
+# TanStack Start / Nitro build output
+packages/web/.output/
+packages/web/.nitro/
+packages/web/.tanstack/
+packages/web/.vinxi/
