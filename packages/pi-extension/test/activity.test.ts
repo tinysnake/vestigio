@@ -107,6 +107,15 @@ describe("formatToolEvent", () => {
 		]);
 	});
 
+	it("reports a retracted request and whether a memory was deleted", () => {
+		expect(formatToolEvent("request.retract", { request_id: "r1" }, { status: "retracted", memory_deleted: true })).toEqual([
+			line("warn", "retract request · retracted · deleted"),
+		]);
+		expect(formatToolEvent("request.retract", { request_id: "r1" }, { status: "retracted", memory_deleted: false })).toEqual([
+			line("info", "retract request · retracted"),
+		]);
+	});
+
 	it("reports a stale mark as recorded or refused", () => {
 		const payload = { uri: "memory://vestigio/mem-a" };
 		expect(formatToolEvent("stale.publish", payload, { status: "ok", inserted: 1, events: [{ recorded: true }] })).toEqual([
@@ -130,6 +139,12 @@ describe("formatJobEvent", () => {
 		expect(formatJobEvent("repair.memories", "succeeded", { repaired: 0 })).toEqual([]);
 		expect(formatJobEvent("repair.memories", "succeeded", { repaired: 2 })).toEqual([line("info", "repaired 2 memory(ies)")]);
 		expect(formatJobEvent("request.process", "succeeded", { saved: 1, merged: 1 })).toEqual([line("info", "saved 2 memory(ies)")]);
+		expect(formatJobEvent("request.retract", "succeeded", { memory_deleted: true })).toEqual([
+			line("warn", "retracted and deleted a memory"),
+		]);
+		expect(formatJobEvent("request.retract", "succeeded", { memory_deleted: false })).toEqual([
+			line("info", "retracted a request"),
+		]);
 	});
 
 	it("reports a failed job by name", () => {

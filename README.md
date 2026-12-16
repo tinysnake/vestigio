@@ -64,7 +64,7 @@ Set `enabled` to `false` to turn extension memory off. A `.vestigio.json` in the
 
 ## Use
 
-Inside pi, the extension adds a memory reminder to the system prompt and registers six tools.
+Inside pi, the extension adds a memory reminder to the system prompt and registers seven tools.
 
 | Tool | Purpose |
 | --- | --- |
@@ -73,6 +73,7 @@ Inside pi, the extension adds a memory reminder to the system prompt and registe
 | `memory_read` | Read one memory with its freshness evidence. |
 | `memory_request_write` | Save a durable memory from operator words or entry ids. |
 | `memory_request_status` | Read a save request's status. |
+| `memory_request_retract` | Cancel a pending save request or delete an already applied memory it wrote or updated. |
 | `memory_mark_stale` | Report a later effective change against a memory. |
 
 Use `/vestigio-log on` to show an activity panel above the editor with what memory did that session, `off` to hide it, and `clear` to empty it. The choice persists in the config file. The panel is not drawn in print mode or JSON mode.

@@ -1,5 +1,5 @@
 /**
- * `memory_request_write` and `memory_request_status`.
+ * `memory_request_write`, `memory_request_status`, and `memory_request_retract`.
  *
  * The write tool is intentionally tiny: intent and evidence only. It never
  * accepts a `confirmed` flag, a title, or a durability switch, and it never
@@ -14,7 +14,7 @@
 
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { ValidationError } from "@vestigio/core";
+import { ValidationError, parseMemoryUri } from "@vestigio/core";
 import type { MemoryRequest } from "@vestigio/core/requests";
 import { MAX_REQUEST_INTENT_CHARS, MAX_REQUEST_EVIDENCE } from "./request-consent.js";
 import { classifySaveDirective, requestedScope, resolveRequestEvidence } from "./request-consent.js";
@@ -48,6 +48,22 @@ const statusParameters = Type.Object({
 	request_id: Type.Optional(Type.String({ description: "A request id returned by memory_request_write." })),
 	uri: Type.Optional(Type.String({ description: "The memory URI, once saved or merged." })),
 });
+
+const retractParameters = Type.Object({
+	request_id: Type.Optional(Type.String({ description: "A request id returned by memory_request_write." })),
+	uri: Type.Optional(Type.String({ description: "The memory URI of the memory to retract or delete." })),
+});
+
+function retractText(status: "retracted" | "missing", requestId: string | undefined, requests: readonly { request_id: string }[], memoryUri: string | null, memoryDeleted: boolean): string {
+	if (status === "missing") return `memory_request_retract: request ${requestId ?? ""} not found`;
+	const parts: string[] = [];
+	const ids = requests.map((request) => request.request_id);
+	if (ids.length > 0) parts.push(`retracted ${ids.join(", ")}`);
+	if (memoryDeleted) parts.push(`deleted ${memoryUri}`);
+	else if (memoryUri !== null) parts.push(`memory ${memoryUri} was already absent`);
+	else if (ids.length > 0) parts.push("canceled before any memory was written");
+	return `memory_request_retract: ${parts.length > 0 ? parts.join("; ") : "nothing to retract"}`;
+}
 
 function entriesOf(sessionManager: { getBranch(): SessionEntry[] }): SessionEntry[] {
 	try {
@@ -241,6 +257,45 @@ export function registerRequestTools(pi: ExtensionAPI, state: VestigioState): vo
 					updated_at: request.updated_at,
 				})),
 			});
+		},
+	});
+
+	pi.registerTool({
+		name: "memory_request_retract",
+		label: "Memory request retract",
+		description:
+			"Retract or delete a memory written by an agent when the operator asks to undo, retract or delete it. Pass the request_id or the memory uri; a pending request is canceled before save, and an already saved memory is deleted. Then tell the operator what happened.",
+		parameters: retractParameters,
+		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+			const store = state.ensureStore();
+			if (store === null) {
+				return result(`memory_request_retract unavailable: ${state.storeFailureReason ?? "no store configured"}`, {
+					status: "unavailable",
+				});
+			}
+			if (params.request_id === undefined && params.uri === undefined) {
+				return result("memory_request_retract rejected: provide request_id or uri.", {
+					status: "rejected",
+					reason: "missing_target",
+				});
+			}
+			try {
+				const uri = params.uri === undefined ? undefined : parseMemoryUri(params.uri);
+				const retracted = store.retractMemoryRequest({ request_id: params.request_id, uri, at: nowIso() });
+				const details = {
+					status: retracted.status,
+					...(params.request_id === undefined ? {} : { request_id: params.request_id }),
+					requests: retracted.requests,
+					memory_uri: retracted.memory_uri,
+					memory_deleted: retracted.memory_deleted,
+				};
+				return result(
+					retractText(retracted.status, params.request_id, retracted.requests, retracted.memory_uri, retracted.memory_deleted),
+					details,
+				);
+			} catch (error) {
+				return result(`memory_request_retract failed: ${errorText(error)}`, { status: "failed" });
+			}
 		},
 	});
 }

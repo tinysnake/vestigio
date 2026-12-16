@@ -123,6 +123,10 @@ export function formatToolEvent(op: string, payload: Detail, result: unknown): L
 		}
 		case "request.write":
 			return [line("info", `save request · ${String(detail["status"] ?? "unknown")}`)];
+		case "request.retract": {
+			const deleted = detail["memory_deleted"] === true ? " · deleted" : "";
+			return [line(deleted === "" ? "info" : "warn", `retract request · ${String(detail["status"] ?? "unknown")}${deleted}`)];
+		}
 		default:
 			return [];
 	}
@@ -135,6 +139,7 @@ const OP_LABELS: Record<string, string> = {
 	"stale.publish": "stale marking",
 	"repair.memories": "memory repair",
 	"request.process": "save processing",
+	"request.retract": "memory retraction",
 };
 
 export function formatJobEvent(op: string, state: string, result: unknown): LogLine[] {
@@ -160,6 +165,10 @@ export function formatJobEvent(op: string, state: string, result: unknown): LogL
 		case "request.process": {
 			const saved = Number(detail["saved"] ?? 0) + Number(detail["merged"] ?? 0);
 			return saved > 0 ? [line("info", `saved ${saved} memory(ies)`)] : [];
+		}
+		case "request.retract": {
+			const deleted = detail["memory_deleted"] === true;
+			return [line(deleted ? "warn" : "info", deleted ? "retracted and deleted a memory" : "retracted a request")];
 		}
 		default:
 			return [];
