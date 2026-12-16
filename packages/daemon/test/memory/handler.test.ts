@@ -177,7 +177,7 @@ test("without a control a read leaves the dependency unscheduled but still repor
 test("stale.publish writes the event and reports its freshness", async () => {
 	await harness(async (store, handler) => {
 		const memory = seed(store);
-		const result = await call(handler, "maintenance", {
+		const input = {
 			op: "stale.publish",
 			events: [
 				{
@@ -189,9 +189,12 @@ test("stale.publish writes the event and reports its freshness", async () => {
 					producer: "agent",
 				},
 			],
-		});
+		} satisfies MemoryJobInput;
+		const result = await call(handler, "maintenance", input);
 		expect(result.text).toMatch(/stale\.publish\(mem-1\) -> recorded/);
-		expect(result.result).toMatchObject({ inserted: 1 });
+		expect(result.result).toMatchObject({ inserted: 1, events: [{ recorded: true, inserted: true }] });
+		const repeated = await call(handler, "maintenance", input);
+		expect(repeated.result).toMatchObject({ inserted: 0, events: [{ recorded: true, inserted: false }] });
 		expect(store.countPendingStaleEvents(memory.memory_id)).toBe(1);
 	});
 });
@@ -215,6 +218,36 @@ test("stale.publish rejects an event whose reason names an unanchored value", as
 		expect(result.result).toMatchObject({ events: [{ recorded: false, reason: "unanchored:9999" }] });
 		expect(store.countPendingStaleEvents(memory.memory_id)).toBe(0);
 	});
+});
+
+test("a repair pass publishes navigation for an already acknowledged revision", async () => {
+	const model: ModelPort = {
+		complete: async (input) => {
+			expect(input.user_agent).toBe("vestigio/nav");
+			return { ok: true, value: {
+				text: JSON.stringify({ nav: "部署脚本的默认端口已经改为 18080，需要同步更新相关配置和启动说明。" }),
+				usage: { tokens_in: 12, tokens_out: 8, cost_usd: null },
+				model: "fake", finish_reason: "stop",
+			} };
+		},
+	};
+	await harness(async (store, handler) => {
+		const memory = seed(store);
+		const mark = store.markStale({
+			memory_id: memory.memory_id, observed_revision: 1, producer: "agent",
+			reason: "默认端口改为 18080", excerpt: "默认端口改为 18080", sources: [sourceRef()],
+		});
+		store.updateSummary({
+			memory: { ...memory, revision: 2, state: "medium_ready", nav: null },
+			expected_revision: 1, acknowledge_event_ids: [mark.event.event_id],
+		});
+		expect(store.readFreshness(memory.uri)?.pending_count).toBe(0);
+		const result = await call(handler, "maintenance", {
+			op: "repair.memories", project_id: PROJECT, memory_ids: [memory.memory_id],
+		});
+		expect(result.result).toMatchObject({ repaired: 1, entries: [{ revision: 2, status: "repaired" }] });
+		expect(store.readMemory(memory.uri)).toMatchObject({ state: "published", revision: 2, nav: { source_revision: 2 } });
+	}, { model });
 });
 
 test("the detector reports a publication dependency and never writes", async () => {

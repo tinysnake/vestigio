@@ -113,14 +113,6 @@ export function formatToolEvent(op: string, payload: Detail, result: unknown): L
 			return [line("info", `search “${clip(String(payload["query"] ?? ""), QUERY_CHARS)}” → ${cardsOf(detail).length} hit(s)`)];
 		case "memory.resolve":
 			return [line("info", `resolve “${clip(String(payload["question"] ?? ""), QUERY_CHARS)}” → ${String(detail["status"] ?? "unknown")} · ${cardsOf(detail).length} hit(s)`)];
-		case "stale.publish": {
-			const events = Array.isArray(detail["events"]) ? (detail["events"] as Detail[]) : [];
-			const inserted = typeof detail["inserted"] === "number" ? detail["inserted"] : 0;
-			const refused = events.filter((event) => event["recorded"] !== true).length;
-			const label = shortMemory(String(payload["uri"] ?? ""));
-			const text = inserted > 0 ? `marked stale ${label} · recorded` : `marked stale ${label} · not recorded`;
-			return [line(inserted > 0 ? "warn" : "error", refused > 0 ? `${text} · ${refused} refused` : text)];
-		}
 		case "request.write":
 			return [line("info", `save request · ${String(detail["status"] ?? "unknown")}`)];
 		case "request.retract": {
@@ -155,7 +147,12 @@ export function formatJobEvent(op: string, state: string, result: unknown): LogL
 		}
 		case "stale.publish": {
 			const inserted = Number(detail["inserted"] ?? 0);
-			return inserted > 0 ? [line("warn", `marked ${inserted} memory(ies) stale · repair pending`)] : [];
+			const events = Array.isArray(detail["events"]) ? detail["events"] as Detail[] : [];
+			return [
+				...(inserted > 0 ? [line("warn", `marked ${inserted} memory(ies) stale · repair pending`)] : []),
+				...events.filter((event) => event["recorded"] === false).map((event) =>
+					line("error", `stale mark rejected · ${clip(String(event["reason"]), 48)}`)),
+			];
 		}
 		case "repair.memories": {
 			const repaired = Number(detail["repaired"] ?? 0);

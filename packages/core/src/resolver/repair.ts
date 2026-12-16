@@ -207,7 +207,7 @@ export async function repairStaleMemory(input: RepairInput): Promise<RepairOutco
     extraction = await ask(correctionMessage(pending, extraction, over));
   }
 
-  if (extraction.status === "cancelled") {
+  if (input.signal.aborted || extraction.status === "cancelled") {
     return finish("cancelled", extraction.reason, [], null);
   }
   if (extraction.status === "failed") {

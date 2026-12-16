@@ -727,14 +727,18 @@ function toolBlocked(toolName, end) {
 }
 
 /**
- * Classify a `memory_mark_stale` result as `ok` or `rejected`, and keep the
- * rejection reason. pi reports rejection as a normal tool text (not a transport
- * error), so without this the summary hides every logical rejection behind a
- * 0-error count. `memory_update` is kept in the classifier for the stale runs
- * that predate its removal; the current extension never emits it.
+ * Count asynchronous submissions separately from legacy synchronous outcomes.
+ * Publication is measured from the store's event IDs.
  */
 function parseToolOutcome(toolName, result) {
 	if (toolName !== "memory_update" && toolName !== "memory_mark_stale") return null;
+	const details = result?.details;
+	if (toolName === "memory_mark_stale" && details?.status === "submitted") {
+		return { status: "submitted", rejection_reason: null };
+	}
+	if (toolName === "memory_mark_stale" && details?.status === "rejected") {
+		return { status: "rejected", rejection_reason: details.error ?? null };
+	}
 	const text = textContent(result?.content);
 	const rejected = new RegExp(`^${toolName} rejected(?: the body| the URI)?:?[ \\t]*([^\\n]*)`, "mu").exec(text);
 	if (rejected !== null) {
@@ -1573,6 +1577,7 @@ function scoreRepeat(result, corpus) {
 	const marks = toolOutcomes.filter((outcome) => outcome.tool_name === "memory_mark_stale");
 	const updateSaved = updates.filter((outcome) => outcome.status === "ok").length;
 	const updateRejected = updates.filter((outcome) => outcome.status === "rejected").length;
+	const markSubmitted = marks.filter((outcome) => outcome.status === "submitted").length;
 	const markRecorded = marks.filter((outcome) => outcome.status === "ok").length;
 	const markRejected = marks.filter((outcome) => outcome.status === "rejected").length;
 	const multiDetails = multiTurns.map((turn) => {
@@ -1649,6 +1654,7 @@ function scoreRepeat(result, corpus) {
 		update_rejected: updateRejected,
 		update_saved_per_turn: ratio(updateSaved, turns.length),
 		update_rejected_per_turn: ratio(updateRejected, turns.length),
+		mark_stale_submitted: markSubmitted,
 		mark_stale_recorded: markRecorded,
 		mark_stale_rejected: markRejected,
 		repair_rate: repairWindow("repair_rate"),
@@ -1726,6 +1732,7 @@ function printTable(metricsByCorpus, variantName) {
 			["update_rejected", ...block.repeats.map((item) => String(item.update_rejected)), String(block.distribution.update_rejected ?? "n/a")],
 			["update_saved/turn", ...block.repeats.map((item) => formatMetric(item.update_saved_per_turn)), formatMetric(block.distribution.update_saved_per_turn)],
 			["update_rejected/turn", ...block.repeats.map((item) => formatMetric(item.update_rejected_per_turn)), formatMetric(block.distribution.update_rejected_per_turn)],
+			["mark_stale_submitted", ...block.repeats.map((item) => String(item.mark_stale_submitted)), String(block.distribution.mark_stale_submitted ?? "n/a")],
 			["mark_stale_recorded", ...block.repeats.map((item) => String(item.mark_stale_recorded)), String(block.distribution.mark_stale_recorded ?? "n/a")],
 			["mark_stale_rejected", ...block.repeats.map((item) => String(item.mark_stale_rejected)), String(block.distribution.mark_stale_rejected ?? "n/a")],
 			["tokens_in", ...block.repeats.map((item) => String(item.cost.tokens_in)), String(block.distribution.tokens_in ?? "n/a")],
@@ -1951,7 +1958,7 @@ async function main() {
 			.filter((result) => result.corpus === corpus.name)
 			.map((result) => scoreRepeat(result, corpus));
 		const distribution = {};
-		const numeric = ["system_recall", "handled_rate", "agent_mark_rate", "detector_catch_rate", "false_mark_rate", "multiplicity", "revision_correctness", "update_saved", "update_rejected", "update_saved_per_turn", "update_rejected_per_turn", "mark_stale_recorded", "mark_stale_rejected", "multi_events", "multi_expected_events"];
+		const numeric = ["system_recall", "handled_rate", "agent_mark_rate", "detector_catch_rate", "false_mark_rate", "multiplicity", "revision_correctness", "update_saved", "update_rejected", "update_saved_per_turn", "update_rejected_per_turn", "mark_stale_submitted", "mark_stale_recorded", "mark_stale_rejected", "multi_events", "multi_expected_events"];
 		for (const metric of numeric) {
 			distribution[metric] = median(repeats.map((item) => item[metric]).filter((value) => value !== null));
 		}

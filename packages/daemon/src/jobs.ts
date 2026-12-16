@@ -94,6 +94,7 @@ export type ActiveJob = {
   session: SessionKey;
   requestId: string;
   kind: Kind;
+  op?: string;
   state: "queued" | "running" | "waiting";
   attemptId: string | null;
   attempts: number;
@@ -109,6 +110,7 @@ export type FullJob = {
   session: SessionKey;
   requestId: string;
   kind: Kind;
+  op?: string;
   state: TerminalState;
   resultCode: string;
   result: unknown;
@@ -123,6 +125,7 @@ export type SummaryOnlyJob = {
   session: SessionKey;
   requestId: string;
   kind: Kind;
+  op?: string;
   state: TerminalState;
   resultCode: string;
   inputHash: string;
@@ -180,6 +183,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   kind        TEXT NOT NULL,
   state       TEXT NOT NULL,
   input_json  TEXT,
+  op          TEXT,
   input_hash  TEXT NOT NULL,
   attempts    INTEGER NOT NULL DEFAULT 0,
   attempt_id  TEXT,
@@ -231,8 +235,8 @@ UPDATE jobs
  WHERE job_id = (
    SELECT job_id FROM jobs
     WHERE kind = ? AND state = 'queued'
-      AND (? = 0 OR (COALESCE(json_extract(input_json, '$.op') IN (
-        'session.input', 'hotspot.commit', 'usage.search_hits', 'usage.memory_read', 'request.write'
+      AND (? = 0 OR (COALESCE(op IN (
+        'session.input', 'hotspot.commit', 'usage.search_hits', 'usage.memory_read', 'request.write', 'stale.publish'
       ), 0)) = (? = 1))
     ORDER BY created_at ASC, job_id ASC
     LIMIT 1
@@ -250,6 +254,7 @@ type JobRow = {
   kind: Kind;
   state: JobState;
   input_json: string | null;
+  op: string | null;
   input_hash: string;
   attempts: number;
   attempt_id: string | null;
@@ -322,6 +327,7 @@ function rowToJob(row: Row): JobRow {
     kind: asKind(asString(row, "kind")),
     state: asState(asString(row, "state")),
     input_json: asNullableString(row, "input_json"),
+    op: asNullableString(row, "op"),
     input_hash: asString(row, "input_hash"),
     attempts: asInt(row, "attempts"),
     attempt_id: asNullableString(row, "attempt_id"),
@@ -430,6 +436,7 @@ export class JobStore {
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec(SCHEMA);
     this.ensureMandatoryColumn();
+    this.ensureOperationColumn();
   }
 
   /** Raw handle for a caller that needs its own read transaction. */
@@ -463,6 +470,8 @@ export class JobStore {
       throw new JobStoreError("invalid_input", `unknown job kind ${String(kind)}`);
     }
     const encoded = canonicalJson(input);
+    const op = typeof input === "object" && input !== null && "op" in input ? input.op : null;
+    const operation = typeof op === "string" && op.length <= 128 ? op : null;
     const hash = `sha256:${sha256(canonicalJson([kind, input]))}`;
     const sessionRef = this.sessionRef(session);
     const jobId = jobIdFor(sessionRef, requestId);
@@ -470,12 +479,12 @@ export class JobStore {
     const inserted = this.db
       .prepare(
         `INSERT INTO jobs
-           (job_id, session_ref, request_id, kind, state, input_json, input_hash, attempts,
+           (job_id, session_ref, request_id, kind, state, input_json, op, input_hash, attempts,
             attempt_id, owner, result_code, created_at, updated_at, finished_at)
-         VALUES (?, ?, ?, ?, 'queued', ?, ?, 0, NULL, NULL, NULL, ?, ?, NULL)
+         VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, 0, NULL, NULL, NULL, ?, ?, NULL)
          ON CONFLICT (session_ref, request_id) DO NOTHING`,
       )
-      .run(jobId, sessionRef, requestId, kind, encoded, hash, at, at);
+      .run(jobId, sessionRef, requestId, kind, encoded, operation, hash, at, at);
     const row = this.db
       .prepare("SELECT job_id, input_hash FROM jobs WHERE session_ref = ? AND request_id = ?")
       .get(sessionRef, requestId);
@@ -557,6 +566,17 @@ export class JobStore {
     const columns = this.db.prepare("PRAGMA table_info(job_dependencies)").all();
     if (columns.some((column) => asString(column, "name") === "mandatory")) return;
     this.db.exec("ALTER TABLE job_dependencies ADD COLUMN mandatory INTEGER NOT NULL DEFAULT 1");
+  }
+
+  private ensureOperationColumn(): void {
+    this.transaction(() => {
+      const columns = this.db.prepare("PRAGMA table_info(jobs)").all();
+      if (columns.some((column) => asString(column, "name") === "op")) return;
+      this.db.exec(`ALTER TABLE jobs ADD COLUMN op TEXT;
+        UPDATE jobs SET op = json_extract(input_json, '$.op')
+        WHERE state IN ('queued', 'running') AND json_type(input_json, '$.op') = 'text'
+          AND length(json_extract(input_json, '$.op')) <= 128`);
+    });
   }
 
   private advanceParent(childId: string, outcome: FinishOutcome, at: number): void {
@@ -663,6 +683,13 @@ export class JobStore {
     return Number(updated.changes);
   }
 
+  getByRequest(session: SessionKey, requestId: string): JobRecord | undefined {
+    this.assertOpen();
+    const row = this.db.prepare(`SELECT j.job_id FROM jobs j JOIN sessions s ON s.session_ref = j.session_ref
+      WHERE s.source = ? AND s.session_id = ? AND j.request_id = ?`).get(session.source, session.sessionId, requestId);
+    return row === undefined ? undefined : this.get(asString(row, "job_id"));
+  }
+
   /** Read one job: active while queued/running, else full or summary_only. */
   get(jobId: string): JobRecord | undefined {
     this.assertOpen();
@@ -670,6 +697,7 @@ export class JobStore {
     const job = this.readJobRow(jobId);
     if (job === null) return undefined;
     const session = this.readSession(job.session_ref);
+    const operation = job.op === null ? {} : { op: job.op };
     const state = job.state;
     if (state === "queued" || state === "running" || state === "waiting") {
       return {
@@ -679,6 +707,7 @@ export class JobStore {
         session,
         requestId: job.request_id,
         kind: job.kind,
+        ...operation,
         state,
         attemptId: job.attempt_id,
         attempts: job.attempts,
@@ -700,6 +729,7 @@ export class JobStore {
         session,
         requestId: job.request_id,
         kind: job.kind,
+        ...operation,
         state,
         resultCode,
         result: parseJson(asString(result, "result_json")),
@@ -714,6 +744,7 @@ export class JobStore {
       session,
       requestId: job.request_id,
       kind: job.kind,
+      ...operation,
       state,
       resultCode,
       inputHash: job.input_hash,
@@ -800,8 +831,8 @@ export class JobStore {
   }
 
   /**
-   * Reclaim notifications the daemon has successfully written out, together
-   * with their full results, in one transaction. The compact job row survives.
+   * Reclaim delivered notifications and their results in one transaction.
+   * Stale publication results remain queryable until expiry.
    * Returns how many notifications were removed.
    */
   delivered(eventIds: readonly string[]): number {
@@ -823,7 +854,9 @@ export class JobStore {
         removed += Number(deleted.changes);
         if (jobIds.length > 0) {
           const jobPlaceholders = jobIds.map(() => "?").join(", ");
-          this.db.prepare(`DELETE FROM job_results WHERE job_id IN (${jobPlaceholders})`).run(...jobIds);
+          this.db.prepare(`DELETE FROM job_results WHERE job_id IN (
+            SELECT job_id FROM jobs WHERE job_id IN (${jobPlaceholders}) AND op IS NOT 'stale.publish')`)
+            .run(...jobIds);
         }
       }
       return removed;

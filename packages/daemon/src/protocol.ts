@@ -11,7 +11,7 @@ export type Submission = {
 	input: unknown;
 };
 
-export type Accepted = { jobId: string; sessionRef: number };
+export type Accepted = { jobId: string; sessionRef: number; deduplicated?: boolean };
 export type Event = { eventId: string; jobId: string } & Record<string, unknown>;
 
 export function object(value: unknown): Record<string, unknown> {

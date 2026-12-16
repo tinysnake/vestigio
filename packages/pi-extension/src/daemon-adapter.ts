@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import type { TSchema, Static } from "typebox";
-import type { Kind } from "@vestigio/client";
+import { DaemonError, type Kind } from "@vestigio/client";
 import { saveActivity } from "@vestigio/config";
 import { splitMemoryUri } from "@vestigio/core";
 import { resolveProjectId, resolveProjectMemorySwitch, worktreeHistoryPaths } from "@vestigio/core/project";
@@ -15,13 +15,14 @@ import { sessionCwd } from "./state.js";
 import { registerAgentRunRecorder } from "./run-log.js";
 import { loadLedger, persistLedgerDelta } from "./ledger-store.js";
 import { classifySaveDirective, requestedScope, resolveRequestEvidence } from "./request-consent.js";
-import { evidenceFromEntries, sessionEntryText, sourceRefForEntry } from "./session-source.js";
-import { searchParameters, readParameters, resolveParameters, markStaleParameters, writeParameters, statusParameters, retractParameters } from "./tool-parameters.js";
+import { evidenceFromEntries, sessionEntryText, sourceRefForEntry, stripInjectedNote } from "./session-source.js";
+import { searchParameters, readParameters, resolveParameters, markStaleParameters, staleStatusParameters, writeParameters, statusParameters, retractParameters } from "./tool-parameters.js";
 import { turnOutcome, TurnLog } from "./turn-log.js";
 import type { CommitResult, InjectionPlan } from "@vestigio/core/hotspots";
 
 type Result = { text: string | null; result: unknown; children?: { result: unknown }[] };
 type Context = ReturnType<typeof capture>;
+const STALE_JOB_HTTP_TIMEOUT_MS = 10_000;
 
 function memoryEnabled(ctx: ExtensionContext, config: VestigioConfig): boolean {
 	return resolveProjectMemorySwitch(sessionCwd(ctx), config.global_enabled).enabled;
@@ -287,18 +288,49 @@ export function connectPi(pi: ExtensionAPI, config: VestigioConfig, storePath: s
 		return { op: "request.write", intent, title: requestTitle(intent), evidence: resolved.evidence, branch_ref: context.branch_ref,
 			scope: requestedScope({ requested: params.scope, directive, project_id: context.project_id }) };
 	});
-	tool("memory_mark_stale", "Report a specific effective change with real evidence from the active branch.", markStaleParameters, "maintenance", (params, context) => {
-		const uri = splitMemoryUri(params.uri);
-		const entries = params.source_message_ids?.length
-			? context.entries.filter((entry) => params.source_message_ids?.includes(entry.id))
-			: context.entries.filter((entry) => sessionEntryText(entry)?.includes(params.excerpt)).slice(-1);
-		if (!entries.length || (params.source_message_ids?.length && entries.length !== new Set(params.source_message_ids).size)) {
-			throw new Error("Evidence must come from real entries on the active branch");
-		}
-		const sources = entries.flatMap((entry) => sourceRefForEntry(entry, context) ?? []);
-		if (!sources.length) throw new Error("Evidence has no source references");
-		return { op: "stale.publish", events: [{ memory_id: uri.memoryId, observed_revision: params.observed_revision,
-			reason: params.reason, excerpt: params.excerpt, sources, producer: "agent", branch_ref: context.branch_ref }] };
+	pi.registerTool({
+		name: "memory_mark_stale", label: "memory_mark_stale",
+		description: "Queue a stale mark for a specific effective change backed by evidence on the active branch. Returns a job_id after durable acceptance. Use memory_mark_stale_status to confirm publication or inspect a rejection.",
+		parameters: markStaleParameters,
+		async execute(toolCallId, params, signal, _onUpdate, ctx) {
+			if (!memoryEnabled(ctx, config)) return staleToolResult({ status: "disabled" });
+			const requestId = `tool:${toolCallId}`;
+			let input: ReturnType<typeof staleInput>;
+			try {
+				input = staleInput(params, capture(ctx, config));
+			} catch (error) {
+				return staleToolResult({ status: "rejected", error: error instanceof Error ? error.message : String(error) });
+			}
+			if (signal?.aborted) return staleToolResult({ status: "cancelled" });
+			try {
+				const timeout = AbortSignal.timeout(STALE_JOB_HTTP_TIMEOUT_MS);
+				const submission = signal ? AbortSignal.any([signal, timeout]) : timeout;
+				const accepted = await daemon.submit(ctx, "maintenance", requestId, input, submission);
+				seen.add(input.events[0].memory_id);
+				return staleToolResult({ status: "submitted", job_id: accepted.jobId, request_id: requestId, deduplicated: accepted.deduplicated === true });
+			} catch (error) {
+				const rejected = error instanceof DaemonError && error.status >= 400 && error.status < 500;
+				return staleToolResult({ status: rejected ? "rejected" : "submission_unknown", request_id: requestId,
+					error: error instanceof Error ? error.message : String(error) });
+			}
+		},
+	});
+	pi.registerTool({
+		name: "memory_mark_stale_status", label: "memory_mark_stale_status",
+		description: "Look up a stale mark in this session by job_id, or by request_id when submission could not be confirmed. Shows progress, publication, duplicate events, guard rejection reasons, and failures.",
+		parameters: staleStatusParameters,
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			if (!memoryEnabled(ctx, config)) return staleToolResult({ status: "disabled" });
+			const lookup = params.job_id !== undefined ? { job_id: params.job_id } :
+				params.request_id !== undefined ? { request_id: params.request_id } : null;
+			if (lookup === null) return staleToolResult({ status: "rejected", error: "Provide job_id or request_id" });
+			try {
+				const timeout = AbortSignal.timeout(STALE_JOB_HTTP_TIMEOUT_MS);
+				return staleToolResult(await daemon.staleStatus(ctx, lookup, signal ? AbortSignal.any([signal, timeout]) : timeout));
+			} catch (error) {
+				return staleToolResult({ status: signal?.aborted ? "cancelled" : "unavailable", error: error instanceof Error ? error.message : String(error) });
+			}
+		},
 	});
 	pi.registerCommand("vestigio-log", {
 		description: "Memory activity panel: on shows it, off hides it, clear empties it",
@@ -318,6 +350,32 @@ export function connectPi(pi: ExtensionAPI, config: VestigioConfig, storePath: s
 			ctx.ui.notify("Usage: /vestigio-log on | off | clear", "warning");
 		},
 	});
+}
+
+function staleInput(params: Static<typeof markStaleParameters>, context: Context) {
+	const uri = splitMemoryUri(params.uri);
+	const ids = new Set(params.source_message_ids);
+	const evidence = context.entries.flatMap((entry) => {
+		if (entry.type !== "message" || (entry.message.role !== "user" && entry.message.role !== "toolResult")) return [];
+		const text = sessionEntryText(entry);
+		return text === null ? [] : [{ entry, text: stripInjectedNote(text) }];
+	});
+	const cited = ids.size ? evidence.filter(({ entry }) => ids.has(entry.id)) :
+		evidence.filter(({ text }) => text.includes(params.excerpt)).slice(-1);
+	if (ids.size && cited.length !== ids.size) throw new Error("Cite user or tool-result entries with text on the active branch");
+	if (!params.excerpt.trim() || !cited.some(({ text }) => text.includes(params.excerpt))) {
+		throw new Error("The excerpt must appear verbatim in the cited evidence");
+	}
+	const sources = cited.flatMap(({ entry }) => sourceRefForEntry(entry, context) ?? []);
+	return {
+		op: "stale.publish", project_id: context.project_id, turn_leaf: cited.at(-1)?.entry.id,
+		events: [{ memory_id: uri.memoryId, uri: params.uri, observed_revision: params.observed_revision,
+			reason: params.reason, excerpt: params.excerpt, sources, producer: "agent", branch_ref: context.branch_ref }] as const,
+	};
+}
+
+function staleToolResult<T extends object>(details: T) {
+	return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
 }
 
 /**

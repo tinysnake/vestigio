@@ -136,12 +136,19 @@ export class VestigioClient {
 		return await (await this.request("/sessions", { method: "POST", body: JSON.stringify(session) })).json() as { sessionRef: number };
 	}
 
-	async submit(input: Submission): Promise<Accepted> {
-		return await (await this.request("/jobs", { method: "POST", body: JSON.stringify(input) })).json() as Accepted;
+	async submit(input: Submission, signal?: AbortSignal): Promise<Accepted> {
+		return await (await this.request("/jobs", {
+			method: "POST", body: JSON.stringify(input), ...(signal === undefined ? {} : { signal }),
+		})).json() as Accepted;
 	}
 
 	async get(jobId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
 		return await (await this.request(`/jobs/${encodeURIComponent(jobId)}`, signal ? { signal } : {})).json() as Record<string, unknown>;
+	}
+
+	async getByRequest(session: SessionKey, requestId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+		const query = new URLSearchParams({ ...session, requestId });
+		return await (await this.request(`/jobs?${query}`, signal ? { signal } : {})).json() as Record<string, unknown>;
 	}
 
 	async list(sessionRef: number, after?: string): Promise<unknown> {

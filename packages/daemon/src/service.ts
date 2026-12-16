@@ -10,6 +10,7 @@ import type { MemoryJobControl, MemoryJobInput } from "./memory/contract.js";
 export type Job = NonNullable<ReturnType<JobStore["claim"]>>;
 export type Handler = (job: Job, signal: AbortSignal, control: MemoryJobControl) => Promise<unknown>;
 const limits = { maintenance: 1, detector: 2, search: 4 } satisfies Record<Kind, number>;
+const MAINTENANCE_TIMEOUT_MS = 120_000;
 
 export class JobService {
 	readonly instanceId = randomUUID();
@@ -20,10 +21,12 @@ export class JobService {
 
 	readonly store: JobStore;
 	private readonly handler: Handler;
+	private readonly maintenanceTimeoutMs: number;
 
-	constructor(store: JobStore, handler: Handler) {
+	constructor(store: JobStore, handler: Handler, maintenanceTimeoutMs = MAINTENANCE_TIMEOUT_MS) {
 		this.store = store;
 		this.handler = handler;
+		this.maintenanceTimeoutMs = maintenanceTimeoutMs;
 		store.recover();
 		store.expire();
 		this.expiry = setInterval(() => store.expire(), 60_000).unref();
@@ -50,13 +53,17 @@ export class JobService {
 	private start(job: Job, short: boolean): void {
 		const controller = new AbortController();
 		this.running.set(job.jobId, { kind: job.kind, short, controller });
-		void this.execute(job, controller).catch((error) => {
+		const timeout = !short && job.kind === "maintenance" ? this.maintenanceTimeoutMs : undefined;
+		void this.execute(job, controller, timeout).catch((error) => {
 			console.error("Could not persist daemon job completion", error);
 			process.exit(1);
 		});
 	}
 
-	private async execute(job: Job, controller: AbortController): Promise<void> {
+	private async execute(job: Job, controller: AbortController, timeoutMs: number | undefined): Promise<void> {
+		const deadline = new Error(`Maintenance job exceeded its ${timeoutMs} ms deadline`);
+		const timer = timeoutMs === undefined ? undefined :
+			setTimeout(() => controller.abort(deadline), timeoutMs).unref();
 		let outcome: Parameters<JobStore["finish"]>[2];
 		const children = new Map<string, { key: string; kind: Kind; input: MemoryJobInput; mandatory: boolean }>();
 		try {
@@ -70,9 +77,17 @@ export class JobService {
 					return { key, kind, op: input.op, status: "enqueued", jobId: this.store.childId(job.jobId, key), input, mandatory };
 				},
 			});
+			controller.signal.throwIfAborted();
 			outcome = { status: "succeeded", resultCode: "ok", result: result ?? null };
 		} catch (error) {
-			outcome = { status: "failed", resultCode: "error", result: { ...turnDetails(job.input), error: error instanceof Error ? error.message : String(error) } };
+			const timedOut = controller.signal.reason === deadline;
+			const cause = timedOut ? deadline : error;
+			outcome = {
+				status: "failed", resultCode: timedOut ? "timed_out" : "error",
+				result: { ...turnDetails(job.input), error: cause instanceof Error ? cause.message : String(cause) },
+			};
+		} finally {
+			clearTimeout(timer);
 		}
 		if (this.stopped) return;
 		if (outcome.status === "succeeded" && children.size) this.store.waitForChildren(job, outcome, [...children.values()]);
@@ -87,6 +102,7 @@ export class JobService {
 		if (job?.visibility !== "active" || !this.store.cancel(jobId, "cancelled", turnDetails(job.input) ?? null)) return false;
 		this.running.get(jobId)?.controller.abort();
 		this.changes.emit(String(job.sessionRef));
+		this.pump();
 		return true;
 	}
 
@@ -410,10 +426,13 @@ export function httpServer(service: JobService, endpoint: Endpoint, stop: () => 
 				setImmediate(() => service.pump());
 				return;
 			}
-			if (resource === "jobs" && key && method === "GET" && action === undefined) {
-				routeKey = "GET /v1/jobs/:key";
+			if (resource === "jobs" && method === "GET" && action === undefined) {
+				routeKey = key === undefined ? "GET /v1/jobs" : "GET /v1/jobs/:key";
 				store.expire();
-				const job = store.get(key);
+				const job = key === undefined ? store.getByRequest(
+					sessionKey({ source: url.searchParams.get("source"), sessionId: url.searchParams.get("sessionId") }),
+					identifier(url.searchParams.get("requestId"), "requestId"),
+				) : store.get(key);
 				if (!job) throw new HttpError(404, "Unknown job");
 				return send(response, 200, job);
 			}

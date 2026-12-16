@@ -263,6 +263,7 @@ export type DetectorRunInput = {
 
 export type StalePublishEvent = {
   memory_id: string;
+  uri?: string | undefined;
   observed_revision: number;
   reason: string;
   excerpt: string;

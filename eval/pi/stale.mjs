@@ -112,9 +112,23 @@ export async function scenarioStale({ mock, spawnPi, check, storePath, port, cha
 			const refs = pending.map((event) => `[来源:${event.event_id}]`).join("");
 			return { content: JSON.stringify({ body: body(`部署端口当前为 ${value}。保留部署步骤和验证方式。${refs}`) }) };
 		}
+		if (phase === "explicit") {
+			const mark = { uri, observed_revision: 2, reason: "端口改为 6789", excerpt: "端口改为 6789" };
+			if (step === 0) return tool("memory_mark_stale", mark);
+			if (step === 2) return tool("memory_mark_stale", { ...mark, reason: "端口改为 9999" });
+			if (step === 4) return tool("memory_mark_stale", { ...mark, observed_revision: 1000 });
+			if (step === 1 || step === 3 || step === 5) {
+				const reply = body0.messages.filter((message) => message.role === "tool").at(-1);
+				const text = typeof reply?.content === "string" ? reply.content : reply?.content?.map((block) => block.text ?? "").join("");
+				const receipt = JSON.parse(text ?? "{}");
+				check("stale: tool returns a durable submission receipt", receipt.status === "submitted" && typeof receipt.job_id === "string", text);
+				return tool("memory_mark_stale_status", step === 3 ? { request_id: receipt.request_id } : { job_id: receipt.job_id });
+			}
+			if (step === 6) return tool("memory_mark_stale", { ...mark, excerpt: "端口改为 1234" });
+			return { content: "OK" };
+		}
 		if (step > 0) return { content: "OK" };
 		if (phase === "detect") return tool("bash", { command: "printf '端口已改为 5678\\n'" });
-		if (phase === "explicit") return tool("memory_mark_stale", { uri, observed_revision: 2, reason: "端口改为 6789", excerpt: "端口改为 6789" });
 		return tool("memory_read", { uri });
 	});
 	const first = spawnPi({ name: "stale-first", env });
@@ -138,6 +152,13 @@ export async function scenarioStale({ mock, spawnPi, check, storePath, port, cha
 		phase = "explicit";
 		step = 0;
 		await explicit.client.prompt("部署 端口改为 6789，记录这条新变化。", "stale-explicit");
+		const outcomes = explicit.client.events.filter((event) => event.type === "tool_execution_end");
+		const [publication, rejection, failure] = outcomes.filter((event) => event.toolName === "memory_mark_stale_status").map((event) => event.result.details);
+		check("stale: status returns the recorded event", publication?.result?.events?.[0]?.recorded === true, JSON.stringify(publication));
+		check("stale: status returns the daemon's guard rejection", rejection?.result?.events?.[0]?.reason === "unanchored:9999", JSON.stringify(rejection));
+		check("stale: status returns async execution failures", failure?.state === "failed" && failure.error.includes("observed memory revision does not exist"), JSON.stringify(failure));
+		const localRejection = outcomes.at(-1)?.result?.details;
+		check("stale: absent excerpts are rejected before submission", localRejection?.status === "rejected" && !localRejection.job_id, JSON.stringify(localRejection));
 		const marked = await waitForRevision(3);
 		check("stale: explicit mark works without invented message ids", marked.revision === 3 && marked.pending.length === 0, `r${marked.revision} ${marked.pending.length} pending`);
 		check("stale: a later change in the same session is absorbed too", marked.body.includes("6789"), marked.body.slice(0, 80));

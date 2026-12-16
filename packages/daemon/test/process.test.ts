@@ -90,13 +90,33 @@ test("a running maintenance agent leaves foreground transactions available", asy
 		const session = { source: "test", sessionId: "foreground" };
 		const submit = async (requestId: string, input: unknown) =>
 			(await (await request(endpoint, "/jobs", { session, requestId, kind: "maintenance", input })).json()) as Accepted;
-		const slow = await submit("slow", { op: "nav.run", wait: 60_000 });
+		const slow = await submit("slow", { op: "repair.memories", wait: 60_000 });
 		const next = await submit("next", { op: "nav.run", value: "next" });
 		const input = await submit("input", { op: "session.input", value: "ready" });
+		const markInput = { op: "stale.publish", value: { events: [{ recorded: false, reason: "unanchored:9999" }] } };
+		const mark = await submit("mark", markInput);
+		expect(await submit("mark", markInput)).toMatchObject({ jobId: mark.jobId, deduplicated: true });
+
 		const get = async (job: Accepted) => (await request(endpoint, `/jobs/${job.jobId}`)).json();
 		await expect.poll(get.bind(null, input)).toMatchObject({ state: "succeeded", result: "ready" });
+		await expect.poll(get.bind(null, mark)).toMatchObject({ state: "succeeded", result: markInput.value });
 		expect(await get(slow)).toMatchObject({ state: "running" });
 		expect(await get(next)).toMatchObject({ state: "queued" });
+
+		const eventsPath = `/sessions/${mark.sessionRef}/events`;
+		expect(await (await request(endpoint, eventsPath)).json()).toEqual(expect.arrayContaining([
+			expect.objectContaining({ jobId: mark.jobId, result: markInput.value }),
+		]));
+		await expect.poll(async () => (await (await request(endpoint, eventsPath)).json())).toEqual([]);
+		const markResult = { jobId: mark.jobId, state: "succeeded", visibility: "full", result: markInput.value };
+		expect(await get(mark)).toMatchObject(markResult);
+		const lookup = new URLSearchParams({ ...session, requestId: "mark" });
+		expect(await (await request(endpoint, `/jobs?${lookup}`)).json()).toMatchObject(markResult);
+		lookup.set("sessionId", "another-session");
+		expect((await request(endpoint, `/jobs?${lookup}`)).status).toBe(404);
+		expect(await (await request(endpoint, `/jobs/${slow.jobId}/cancel`, {})).json()).toEqual({ cancelled: true });
+		await expect.poll(get.bind(null, next)).toMatchObject({ state: "succeeded" });
+		expect(await get(slow)).toMatchObject({ state: "cancelled" });
 	} finally {
 		owner.child.kill("SIGKILL");
 		await owner.exited;
