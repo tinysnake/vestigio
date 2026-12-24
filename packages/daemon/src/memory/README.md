@@ -31,7 +31,8 @@ factory `entry.ts` calls.
 | `hotspot.commit` | maintenance | `input` hook, commit half | yes |
 | `session.input` | maintenance | `input` hook, plan + commit in one job | yes |
 | `usage.search_hits` | maintenance | `recordSearchHits` after a search | yes |
-| `usage.memory_read` | maintenance | `recordMemoryRead` after a read | yes |
+| `usage.search_call` | maintenance | `recordSearchCall` after a search or resolve | yes |
+| `usage.memory_read` | maintenance | `recordMemoryRead` and `recordSearchRead` after a read | yes |
 
 `OP_KINDS` is the source of truth; `kindOfOp(op)` returns it and the handler
 rejects a job whose `kind` cannot carry its operation.

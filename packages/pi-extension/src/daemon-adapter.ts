@@ -229,18 +229,18 @@ export function connectPi(pi: ExtensionAPI, config: VestigioConfig, storePath: s
 			try {
 				const context = capture(ctx, config);
 				const payload = makeInput(params, context);
-				const inputId = currentInput?.id;
-				const result = await daemon.run(ctx, kind, `tool:${toolCallId}`, {
+				const toolInputId = `tool:${toolCallId}`;
+				const result = await daemon.run(ctx, kind, toolInputId, {
 					project_id: context.project_id, project_path: context.project_path,
 					history_paths: context.history_paths,
-					session_id: context.session_id, input_id: inputId, ...payload,
+					session_id: context.session_id, input_id: toolInputId, ...payload,
 				}, signal) as Result;
 				const uri = typeof payload.uri === "string" ? splitMemoryUri(payload.uri) : null;
 				if (uri?.memoryId) seen.add(uri.memoryId);
 				if (payload.op === "memory.read") {
 					const detail = result.result as { status: string };
 					log.write({ ts: new Date().toISOString(), kind: "tool_read", status: detail.status,
-						session_id: context.session_id, branch_ref: context.branch_ref, input_id: inputId ?? null, project_id: context.project_id,
+						session_id: context.session_id, branch_ref: context.branch_ref, input_id: toolInputId, project_id: context.project_id,
 						memory_ids: detail.status === "resolved" && uri !== null ? [uri.memoryId] : [],
 					});
 				}
@@ -254,7 +254,7 @@ export function connectPi(pi: ExtensionAPI, config: VestigioConfig, storePath: s
 						measured?: { model_calls?: number; cost_usd?: number | null };
 					};
 					log.write({ ts: new Date().toISOString(), kind: search ? "tool_search" : "tool_resolve", status: detail.status,
-						session_id: context.session_id, branch_ref: context.branch_ref, input_id: inputId ?? null, project_id: context.project_id,
+						session_id: context.session_id, branch_ref: context.branch_ref, input_id: toolInputId, project_id: context.project_id,
 						memory_ids: detail.cards.map((card) => card.memory_id), query_hash: hashQuery(query), query_chars: Array.from(query).length,
 						...(detail.recovery === undefined ? {} : { recovery: detail.recovery }),
 						model_calls: detail.recovery?.model_calls ?? detail.measured?.model_calls ?? 0,

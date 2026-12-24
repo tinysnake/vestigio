@@ -44,6 +44,7 @@ export const MEMORY_OPS = [
   "hotspot.commit",
   "session.input",
   "usage.search_hits",
+  "usage.search_call",
   "usage.memory_read",
   // Admin viewer writes.
   "admin.archive",
@@ -77,6 +78,7 @@ export const OP_KINDS: Readonly<Record<MemoryOp, Kind>> = {
   "hotspot.commit": "maintenance",
   "session.input": "maintenance",
   "usage.search_hits": "maintenance",
+  "usage.search_call": "maintenance",
   "usage.memory_read": "maintenance",
   "admin.archive": "maintenance",
   "admin.restore": "maintenance",
@@ -184,7 +186,7 @@ export type MemorySearchInput = {
   include_history_read?: boolean | undefined;
   limit?: number | undefined;
   offset?: number | undefined;
-  /** When set with `input_id`, a `usage.search_hits` child is surfaced. */
+  /** When set with `input_id`, usage accounting children are surfaced. */
   session_id?: string | undefined;
   input_id?: string | undefined;
 };
@@ -375,6 +377,28 @@ export type UsageSearchHitsInput = {
   at?: string | undefined;
 };
 
+export type UsageSearchCallInput = {
+  op: "usage.search_call";
+  project_id?: string | undefined;
+  session_id: string;
+  input_id: string;
+  tool: "search" | "resolve";
+  query: string;
+  status: string;
+  cards: number;
+  card_ids: string[];
+  active_candidates?: number | undefined;
+  active_emitted?: number | undefined;
+  archived_candidates?: number | undefined;
+  archived_emitted?: number | undefined;
+  history_candidates?: number | undefined;
+  history_emitted?: number | undefined;
+  bytes?: number | null | undefined;
+  elapsed_ms?: number | null | undefined;
+  model_calls?: number | undefined;
+  at?: string | undefined;
+};
+
 export type UsageMemoryReadInput = {
   op: "usage.memory_read";
   project_id: string;
@@ -403,6 +427,7 @@ export type MemoryOpInput =
   | HotspotCommitInput
   | SessionInputInput
   | UsageSearchHitsInput
+  | UsageSearchCallInput
   | UsageMemoryReadInput
   | AdminOverviewInput
   | AdminMemoryInput
