@@ -80,6 +80,8 @@ export async function runMaintenanceOp(input: MemoryJobInput, ctx: OpContext): P
       return sessionInput(input, ctx);
     case "usage.search_hits":
       return usageSearchHits(input, ctx);
+    case "usage.search_call":
+      return usageSearchCall(input, ctx);
     case "usage.memory_read":
       return usageMemoryRead(input, ctx);
     case "admin.archive":
@@ -949,21 +951,68 @@ function usageSearchHits(input: MemoryJobInput, ctx: OpContext): OpOutcome {
   const hits = rows.map((row) => {
     const memory_id = requireString(row, "memory_id", 256) as MemoryId;
     const revision = optionalInteger(row, "revision", 0, Number.MAX_SAFE_INTEGER) as Revision | undefined;
-    if (revision === undefined) throw new Error("usage.search_hits hit requires revision");
+    if (revision === undefined) throw new MemoryContractError("invalid_field", "usage.search_hits hit requires revision");
     return { memory_id, revision };
   });
   const recorded = recordSearchHits({ store: ctx.runtime.store, session_id, input_id, at, hits });
   return outcome({ result: { status: "ok", recorded } });
 }
 
+function usageSearchCall(input: MemoryJobInput, ctx: OpContext): OpOutcome {
+  const project_id = optionalString(input, "project_id", 1024) ?? ctx.project_id;
+  if (project_id === null) throw new MemoryContractError("invalid_field", "usage.search_call requires project_id or a runtime default project");
+  const session_id = requireString(input, "session_id", 256);
+  const input_id = requireString(input, "input_id", 256);
+  const tool = input["tool"];
+  if (tool !== "search" && tool !== "resolve") {
+    throw new MemoryContractError("invalid_field", "tool must be search or resolve");
+  }
+  const query = requireString(input, "query", 4096);
+  const status = requireString(input, "status", 128);
+  const cards = optionalInteger(input, "cards", 0, 256);
+  if (cards === undefined) throw new MemoryContractError("invalid_field", "cards is required");
+  const card_ids = stringArray(input["card_ids"], "card_ids", 256);
+  if (cards !== card_ids.length) {
+    throw new MemoryContractError("invalid_field", "cards must equal card_ids.length");
+  }
+  const at = optionalString(input, "at", 64) ?? ctx.runtime.timestamp();
+  const bytes = optionalInteger(input, "bytes", 0, Number.MAX_SAFE_INTEGER) ?? null;
+  const elapsed_ms = optionalInteger(input, "elapsed_ms", 0, Number.MAX_SAFE_INTEGER) ?? null;
+  const model_calls = optionalInteger(input, "model_calls", 0, Number.MAX_SAFE_INTEGER) ?? 0;
+  const event_id = `${session_id}:${input_id}`;
+  ctx.runtime.store.recordSearchEvent({
+    event_id,
+    project_id,
+    session_id,
+    input_id,
+    tool,
+    query,
+    status,
+    cards,
+    card_ids,
+    active_candidates: optionalInteger(input, "active_candidates", 0, Number.MAX_SAFE_INTEGER) ?? 0,
+    active_emitted: optionalInteger(input, "active_emitted", 0, Number.MAX_SAFE_INTEGER) ?? 0,
+    archived_candidates: optionalInteger(input, "archived_candidates", 0, Number.MAX_SAFE_INTEGER) ?? 0,
+    archived_emitted: optionalInteger(input, "archived_emitted", 0, Number.MAX_SAFE_INTEGER) ?? 0,
+    history_candidates: optionalInteger(input, "history_candidates", 0, Number.MAX_SAFE_INTEGER) ?? 0,
+    history_emitted: optionalInteger(input, "history_emitted", 0, Number.MAX_SAFE_INTEGER) ?? 0,
+    bytes,
+    elapsed_ms,
+    model_calls,
+    origin: "live",
+    at,
+  });
+  return outcome({ result: { status: "ok", event_id } });
+}
+
 function usageMemoryRead(input: MemoryJobInput, ctx: OpContext): OpOutcome {
   const project_id = optionalString(input, "project_id", 1024) ?? ctx.project_id;
-  if (project_id === null) throw new Error("usage.memory_read requires project_id or a runtime default project");
+  if (project_id === null) throw new MemoryContractError("invalid_field", "usage.memory_read requires project_id or a runtime default project");
   const session_id = requireString(input, "session_id", 256);
   const input_id = requireString(input, "input_id", 256);
   const memory_id = requireString(input, "memory_id", 256) as MemoryId;
   const revision = optionalInteger(input, "revision", 0, Number.MAX_SAFE_INTEGER) as Revision | undefined;
-  if (revision === undefined) throw new Error("usage.memory_read requires revision");
+  if (revision === undefined) throw new MemoryContractError("invalid_field", "usage.memory_read requires revision");
   const at = optionalString(input, "at", 64) ?? ctx.runtime.timestamp();
   const result = recordMemoryRead({
     store: ctx.runtime.store,
@@ -975,7 +1024,21 @@ function usageMemoryRead(input: MemoryJobInput, ctx: OpContext): OpOutcome {
     revision,
     activity_seq: safeActivitySeq(ctx.runtime.store, project_id),
   });
-  return outcome({ result: { status: "ok", ...result } });
+  let search_read_credited = 0;
+  let search_read_error: string | null = null;
+  try {
+    search_read_credited = ctx.runtime.store.recordSearchRead({ session_id, memory_id, at });
+  } catch (error) {
+    search_read_error = text(error);
+  }
+  return outcome({
+    result: {
+      status: "ok",
+      ...result,
+      search_read_credited,
+      ...(search_read_error === null ? {} : { search_read_error }),
+    },
+  });
 }
 
 /* ----------------------------------------------------------------- helpers */

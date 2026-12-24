@@ -100,12 +100,13 @@ function captureControl(): CapturedControl {
 
 async function harness(
 	run: (store: MemoryStore, handler: ReturnType<typeof createMemoryJobHandler>) => Promise<void>,
-	options: { model?: ModelPort | null; history?: HistoryPort | null } = {},
+	options: { model?: ModelPort | null; history?: HistoryPort | null; project_id?: string | null } = {},
 ): Promise<void> {
 	const directory = await mkdtemp(join(tmpdir(), "vestigio-memory-"));
 	const path = join(directory, "memory.sqlite");
 	const store = openStore({ path });
-	const runtime = openMemoryRuntime(path, { store, model: options.model ?? null, history: options.history ?? null, project_id: PROJECT, env: {} });
+	const project_id = options.project_id === undefined ? PROJECT : options.project_id;
+	const runtime = openMemoryRuntime(path, { store, model: options.model ?? null, history: options.history ?? null, project_id, env: {} });
 	try {
 		await run(store, createMemoryJobHandler(runtime));
 	} finally {
@@ -143,6 +144,47 @@ test("the wire parser rejects an unknown operation and a malformed input", () =>
 	expect(parseMemoryJobInput({ op: "request.retract", uri: "memory://vestigio/mem-1" }).op).toBe("request.retract");
 });
 
+test("usage ops reject missing required fields with a contract error", async () => {
+	await harness(
+		async (_store, handler) => {
+			const searchHits = {
+				op: "usage.search_hits",
+				session_id: "s-1",
+				input_id: "in-1",
+				hits: [{ memory_id: "mem-1" }],
+			} as unknown as MemoryJobInput;
+			const searchCall = {
+				op: "usage.search_call",
+				session_id: "s-1",
+				input_id: "in-1",
+				tool: "search",
+				query: "部署",
+				status: "not_found",
+				cards: 0,
+				card_ids: [],
+			} as unknown as MemoryJobInput;
+			const readMissingProject = {
+				op: "usage.memory_read",
+				session_id: "s-1",
+				input_id: "in-1",
+				memory_id: "mem-1",
+				revision: 1,
+			} as unknown as MemoryJobInput;
+			const readMissingRevision = {
+				op: "usage.memory_read",
+				session_id: "s-1",
+				input_id: "in-1",
+				project_id: PROJECT,
+				memory_id: "mem-1",
+			} as unknown as MemoryJobInput;
+			for (const input of [searchHits, searchCall, readMissingProject, readMissingRevision]) {
+				await expect(call(handler, "maintenance", input)).rejects.toThrow(MemoryContractError);
+			}
+		},
+		{ project_id: null },
+	);
+});
+
 test("a handler refuses a job whose kind cannot carry its operation", async () => {
 	await harness(async (_store, handler) => {
 		await expect(call(handler, "maintenance", { op: "memory.search", query: "部署" })).rejects.toThrow(/cannot carry/);
@@ -150,27 +192,72 @@ test("a handler refuses a job whose kind cannot carry its operation", async () =
 	});
 });
 
-test("a read reports its usage write as a dependency instead of writing", async () => {
+test("a read reports its usage writes as dependencies instead of writing", async () => {
 	await harness(async (store, handler) => {
 		seed(store);
 		const control = captureControl();
 		const result = await call(handler, "search", { op: "memory.search", query: "部署 端口", session_id: "s-1", input_id: "in-1" }, control);
 		expect(result.op).toBe("memory.search");
 		expect(result.text).toMatch(/^memory_search\("部署 端口"\) -> /);
-		expect(control.calls.map((entry) => entry.input.op)).toEqual(["usage.search_hits"]);
-		expect(control.calls[0]!.kind).toBe("maintenance");
-		expect(result.deferred).toMatchObject([{ op: "usage.search_hits", kind: "maintenance", status: "enqueued" }]);
-		// The read itself wrote nothing: the usage event only exists once the child runs.
+		expect(control.calls.map((entry) => entry.input.op)).toEqual(["usage.search_hits", "usage.search_call"]);
+		expect(control.calls.every((entry) => entry.kind === "maintenance")).toBe(true);
+		expect(result.deferred).toMatchObject([
+			{ op: "usage.search_hits", kind: "maintenance", status: "enqueued" },
+			{ op: "usage.search_call", kind: "maintenance", status: "enqueued" },
+		]);
+		expect(control.calls[1]!.input).toMatchObject({
+			op: "usage.search_call",
+			project_id: PROJECT,
+			session_id: "s-1",
+			input_id: "in-1",
+			tool: "search",
+			query: "部署 端口",
+			status: "partial",
+			cards: 1,
+			card_ids: ["mem-1"],
+			model_calls: 0,
+		});
+		// The read itself wrote nothing: the usage rows only exist once the children run.
 		expect(store.countUsageEvents()).toBe(0);
+		expect(store.searchEventTotals().calls).toBe(0);
+
+		const recorded = await call(handler, "maintenance", control.calls[1]!.input);
+		expect(recorded.result).toMatchObject({ status: "ok", event_id: "s-1:in-1" });
+		expect(store.searchEventTotals()).toMatchObject({ calls: 1, non_empty: 1, cards: 1 });
 	});
 });
 
-test("without a control a read leaves the dependency unscheduled but still reports it", async () => {
+test("a search that matched no memory still records the zero-card call", async () => {
+	await harness(async (store, handler) => {
+		seed(store);
+		const control = captureControl();
+		const result = await call(
+			handler,
+			"search",
+			{ op: "memory.search", query: "量子纠缠的退相干时间", session_id: "s-1", input_id: "in-11" },
+			control,
+		);
+		expect((result.result as { status: string }).status).toBe("not_found");
+		expect(control.calls.map((entry) => entry.input.op)).toEqual(["usage.search_call"]);
+		expect(result.deferred).toMatchObject([{ op: "usage.search_call", kind: "maintenance", status: "enqueued" }]);
+		expect(control.calls[0]!.input).toMatchObject({ op: "usage.search_call", tool: "search", cards: 0, card_ids: [] });
+		expect(store.searchEventTotals().calls).toBe(0);
+
+		await call(handler, "maintenance", control.calls[0]!.input);
+		expect(store.searchEventTotals()).toMatchObject({ calls: 1, non_empty: 0, cards: 0 });
+	});
+});
+
+test("without a control a read leaves the dependencies unscheduled but still reports them", async () => {
 	await harness(async (store, handler) => {
 		seed(store);
 		const result = await call(handler, "search", { op: "memory.search", query: "部署 端口", session_id: "s-1", input_id: "in-1" });
-		expect(result.deferred).toMatchObject([{ op: "usage.search_hits", status: "pending", jobId: null }]);
+		expect(result.deferred.map((entry) => [entry.op, entry.status, entry.jobId])).toEqual([
+			["usage.search_hits", "pending", null],
+			["usage.search_call", "pending", null],
+		]);
 		expect(store.countUsageEvents()).toBe(0);
+		expect(store.searchEventTotals().calls).toBe(0);
 	});
 });
 
@@ -300,9 +387,13 @@ test("a search job hands its usage write to the maintenance slot and the parent 
 		expect(record).toMatchObject({ visibility: "full", resultCode: "ok" });
 		const result = (record as { result: MemoryJobResult }).result;
 		expect(result.op).toBe("memory.search");
-		expect(result.deferred).toMatchObject([{ op: "usage.search_hits", kind: "maintenance", status: "enqueued" }]);
-		// The child ran in the maintenance slot and recorded the hits.
+		expect(result.deferred).toMatchObject([
+			{ op: "usage.search_hits", kind: "maintenance", status: "enqueued" },
+			{ op: "usage.search_call", kind: "maintenance", status: "enqueued" },
+		]);
+		// The children ran in the maintenance slot and recorded the hits and the call row.
 		expect(store.countUsageEvents()).toBeGreaterThan(0);
+		expect(store.searchEventTotals()).toMatchObject({ calls: 1, non_empty: 1, cards: 1 });
 	} finally {
 		service.stop();
 		jobs.close();
@@ -498,7 +589,7 @@ test("a search rejects a history path set that is not absolute", async () => {
 	});
 });
 
-test("a resolve that matched no card does not defer an empty usage write", async () => {
+test("a resolve that matched no card still records the zero-card call", async () => {
 	await harness(async (store, handler) => {
 		seed(store);
 		const control = captureControl();
@@ -511,9 +602,12 @@ test("a resolve that matched no card does not defer an empty usage write", async
 		const body = result.result as { status: string; cards: unknown[] };
 		expect(body.cards).toEqual([]);
 		// `usage.search_hits` rejects an empty hit list, so a resolve with no card
-		// must not defer it: the child failure used to fail the whole answer.
-		expect(control.calls).toHaveLength(0);
-		expect(result.deferred).toEqual([]);
+		// must not defer it; the call row is what keeps the zero-card denominator.
+		expect(control.calls.map((entry) => entry.input.op)).toEqual(["usage.search_call"]);
+		expect(result.deferred).toMatchObject([{ op: "usage.search_call", kind: "maintenance", status: "enqueued" }]);
+		expect(control.calls[0]!.input).toMatchObject({ op: "usage.search_call", tool: "resolve", cards: 0, card_ids: [] });
+		await call(handler, "maintenance", control.calls[0]!.input);
+		expect(store.searchEventTotals()).toMatchObject({ calls: 1, non_empty: 0, cards: 0 });
 	});
 });
 
@@ -713,6 +807,43 @@ test("memory.read returns the legacy shape and defers its access write", async (
 		expect(control.calls.map((entry) => entry.input.op)).toEqual(["usage.memory_read"]);
 		expect(control.calls[0]!.input).toMatchObject({ op: "usage.memory_read", memory_id: "mem-1", revision: 1 });
 		expect(store.countUsageEvents()).toBe(0);
+	});
+});
+
+test("memory.read for a missing memory defers no usage write", async () => {
+	await harness(async (store, handler) => {
+		const control = captureControl();
+		const result = await call(
+			handler,
+			"search",
+			{ op: "memory.read", uri: "memory://vestigio/mem-missing", session_id: "s-1", input_id: "in-missing", project_id: PROJECT },
+			control,
+		);
+		expect((result.result as { status: string }).status).toBe("not_found");
+		expect(control.calls).toEqual([]);
+		expect(result.deferred).toEqual([]);
+		expect(store.countUsageEvents()).toBe(0);
+		expect(store.searchEventTotals().calls).toBe(0);
+	});
+});
+
+test("a read after a search credits search_reads in the maintenance slot", async () => {
+	await harness(async (store, handler) => {
+		const memory = seed(store);
+		const searchControl = captureControl();
+		await call(handler, "search", { op: "memory.search", query: "部署 端口", session_id: "s-1", input_id: "tool:search-1" }, searchControl);
+		for (const entry of searchControl.calls) await call(handler, "maintenance", entry.input);
+
+		const readControl = captureControl();
+		await call(
+			handler,
+			"search",
+			{ op: "memory.read", uri: memory.uri, session_id: "s-1", input_id: "tool:read-1", project_id: PROJECT },
+			readControl,
+		);
+		const readChild = await call(handler, "maintenance", readControl.calls[0]!.input);
+		expect(readChild.result).toMatchObject({ status: "ok", search_read_credited: 1 });
+		expect(store.searchEventTotals()).toMatchObject({ calls: 1, cards: 1, read_cards: 1 });
 	});
 });
 

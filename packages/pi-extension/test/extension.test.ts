@@ -76,6 +76,15 @@ function turnRows(path: string): Record<string, unknown>[] {
 	}
 }
 
+function searchEventRows(path: string): Record<string, unknown>[] {
+	const db = new DatabaseSync(path);
+	try {
+		return db.prepare("SELECT * FROM search_events ORDER BY input_id").all() as Record<string, unknown>[];
+	} finally {
+		db.close();
+	}
+}
+
 function uiCtx() {
 	const setWidget = vi.fn();
 	const notify = vi.fn();
@@ -299,6 +308,30 @@ describe("vestigio extension", () => {
 		};
 		await expect(handlers.get("agent_end")!({ messages: [] }, { cwd: dir, sessionManager })).resolves.toBeUndefined();
 	});
+
+	it("memory_search records each tool call in search_events under tool:<toolCallId>", async () => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "vestigio-ext-search-")));
+		cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+		trackDaemon(dir);
+		const store = join(dir, "store.sqlite");
+		const { pi, toolDefs } = stubPi();
+		withEnv({ VESTIGIO_STORE: store }, () => vestigio(pi as never));
+		const ctx = sessionCtx(dir);
+		const search = toolDefs.get("memory_search")!;
+		const first = (await search.execute("call-search-1", { query: "部署", include_history: false }, undefined, undefined, ctx)) as {
+			details?: { status?: string };
+		};
+		const second = (await search.execute("call-search-2", { query: "端口", include_history: false }, undefined, undefined, ctx)) as {
+			details?: { status?: string };
+		};
+		expect(first.details?.status).toBe("not_found");
+		expect(second.details?.status).toBe("not_found");
+		expect(await daemonRunning(store)).toBe(true);
+		const rows = searchEventRows(store);
+		expect(rows.map((row) => row.input_id)).toEqual(["tool:call-search-1", "tool:call-search-2"]);
+		expect(rows.map((row) => row.query)).toEqual(["部署", "端口"]);
+		expect(rows.every((row) => row.session_id === "s-1" && row.tool === "search" && row.status === "not_found")).toBe(true);
+	}, 15_000);
 
 	describe("memory switch", () => {
 		function fixture(): { dir: string; store: string } {

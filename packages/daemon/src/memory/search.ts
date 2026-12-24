@@ -100,6 +100,7 @@ function historyPaths(input: Record<string, unknown>, project_id: string): strin
 }
 
 async function search(input: MemoryJobInput, ctx: OpContext): Promise<OpOutcome> {
+  const started = ctx.runtime.mono();
   const project_id = projectOf(input, ctx);
   const query = requireString(input, "query", 4096);
   const wantHistory = input["include_history"] === true;
@@ -146,6 +147,24 @@ async function search(input: MemoryJobInput, ctx: OpContext): Promise<OpOutcome>
         },
         { inline: false, mandatory: false, key: `usage.search_hits:${input_id}` },
       ),
+    );
+  }
+  if (session_id !== undefined && input_id !== undefined) {
+    deferred.push(
+      searchCallDependency({
+        project_id,
+        session_id,
+        input_id,
+        tool: "search",
+        query,
+        status: result.result.status,
+        cards: result.result.cards,
+        layers: result.layers,
+        bytes: result.measured.result_bytes,
+        elapsed_ms: Math.max(0, Math.round(ctx.runtime.mono() - started)),
+        model_calls: recovered?.recovery.model_calls ?? 0,
+        at: ctx.runtime.timestamp(),
+      }),
     );
   }
   return outcome({
@@ -197,7 +216,13 @@ function read(input: MemoryJobInput, ctx: OpContext): OpOutcome {
   const input_id = optionalString(input, "input_id");
   const project_id = optionalString(input, "project_id", 1024) ?? ctx.project_id;
   const memory_revision = result.result.revision;
-  if (session_id !== undefined && input_id !== undefined && project_id !== null && memory_revision !== null) {
+  if (
+    result.result.status === "resolved" &&
+    session_id !== undefined &&
+    input_id !== undefined &&
+    project_id !== null &&
+    memory_revision !== null
+  ) {
     deferred.push(
       dependency(
         "usage.memory_read",
@@ -208,6 +233,7 @@ function read(input: MemoryJobInput, ctx: OpContext): OpOutcome {
           input_id,
           memory_id: ids.memoryId,
           revision: memory_revision,
+          at: ctx.runtime.timestamp(),
         },
         { inline: false, mandatory: false, key: `usage.memory_read:${input_id}` },
       ),
@@ -232,6 +258,7 @@ function read(input: MemoryJobInput, ctx: OpContext): OpOutcome {
 }
 
 async function resolve(input: MemoryJobInput, ctx: OpContext): Promise<OpOutcome> {
+  const started = ctx.runtime.mono();
   const project_id = projectOf(input, ctx);
   const question = requireString(input, "question", 4096);
   const wantHistory = input["include_history"] !== false;
@@ -279,6 +306,24 @@ async function resolve(input: MemoryJobInput, ctx: OpContext): Promise<OpOutcome
         },
         { inline: false, mandatory: false, key: `usage.search_hits:${input_id}` },
       ),
+    );
+  }
+  if (session_id !== undefined && input_id !== undefined) {
+    deferred.push(
+      searchCallDependency({
+        project_id,
+        session_id,
+        input_id,
+        tool: "resolve",
+        query: question,
+        status: result.result.status,
+        cards: result.result.cards,
+        layers: result.layers,
+        bytes: null,
+        elapsed_ms: Math.max(0, Math.round(ctx.runtime.mono() - started)),
+        model_calls: result.measured.model_calls,
+        at: ctx.runtime.timestamp(),
+      }),
     );
   }
   const persist = input["persist"] !== false;
@@ -413,6 +458,51 @@ function describeStatus(request: MemoryRequest): string {
       : `${request.memory_uri} r${request.revision ?? "?"} nav=${request.navigation_status ?? "none"}`;
   const reason = request.reason === null ? "" : ` reason=${request.reason}`;
   return `${request.request_id} [${request.status}] attempts=${request.attempts} | ${where}${reason}`;
+}
+
+function searchCallDependency(input: {
+  project_id: string;
+  session_id: string;
+  input_id: string;
+  tool: "search" | "resolve";
+  query: string;
+  status: string;
+  cards: readonly { memory_id: string }[];
+  layers: readonly { layer: string; candidates: number; emitted: number }[];
+  bytes: number | null;
+  elapsed_ms: number | null;
+  model_calls: number;
+  at: string;
+}): DependencyRequest {
+  const layerOf = (name: string) => input.layers.find((layer) => layer.layer === name);
+  const active = layerOf("active");
+  const archived = layerOf("archived");
+  const history = layerOf("history");
+  return dependency(
+    "usage.search_call",
+    {
+      op: "usage.search_call",
+      project_id: input.project_id,
+      session_id: input.session_id,
+      input_id: input.input_id,
+      tool: input.tool,
+      query: input.query,
+      status: input.status,
+      cards: input.cards.length,
+      card_ids: input.cards.map((card) => card.memory_id),
+      active_candidates: active?.candidates ?? 0,
+      active_emitted: active?.emitted ?? 0,
+      archived_candidates: archived?.candidates ?? 0,
+      archived_emitted: archived?.emitted ?? 0,
+      history_candidates: history?.candidates ?? 0,
+      history_emitted: history?.emitted ?? 0,
+      bytes: input.bytes,
+      elapsed_ms: input.elapsed_ms,
+      model_calls: input.model_calls,
+      at: input.at,
+    },
+    { inline: false, mandatory: false, key: `usage.search_call:${input.tool}:${input.input_id}` },
+  );
 }
 
 function stringArray(input: Record<string, unknown>, field: string, max: number): string[] {

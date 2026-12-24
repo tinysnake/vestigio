@@ -236,7 +236,7 @@ UPDATE jobs
    SELECT job_id FROM jobs
     WHERE kind = ? AND state = 'queued'
       AND (? = 0 OR (COALESCE(op IN (
-        'session.input', 'hotspot.commit', 'usage.search_hits', 'usage.memory_read', 'request.write', 'stale.publish'
+        'session.input', 'hotspot.commit', 'usage.search_hits', 'usage.search_call', 'usage.memory_read', 'request.write', 'stale.publish'
       ), 0)) = (? = 1))
     ORDER BY created_at ASC, job_id ASC
     LIMIT 1
