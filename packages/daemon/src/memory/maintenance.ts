@@ -951,7 +951,7 @@ function usageSearchHits(input: MemoryJobInput, ctx: OpContext): OpOutcome {
   const hits = rows.map((row) => {
     const memory_id = requireString(row, "memory_id", 256) as MemoryId;
     const revision = optionalInteger(row, "revision", 0, Number.MAX_SAFE_INTEGER) as Revision | undefined;
-    if (revision === undefined) throw new Error("usage.search_hits hit requires revision");
+    if (revision === undefined) throw new MemoryContractError("invalid_field", "usage.search_hits hit requires revision");
     return { memory_id, revision };
   });
   const recorded = recordSearchHits({ store: ctx.runtime.store, session_id, input_id, at, hits });
@@ -960,7 +960,7 @@ function usageSearchHits(input: MemoryJobInput, ctx: OpContext): OpOutcome {
 
 function usageSearchCall(input: MemoryJobInput, ctx: OpContext): OpOutcome {
   const project_id = optionalString(input, "project_id", 1024) ?? ctx.project_id;
-  if (project_id === null) throw new Error("usage.search_call requires project_id or a runtime default project");
+  if (project_id === null) throw new MemoryContractError("invalid_field", "usage.search_call requires project_id or a runtime default project");
   const session_id = requireString(input, "session_id", 256);
   const input_id = requireString(input, "input_id", 256);
   const tool = input["tool"];
@@ -1007,12 +1007,12 @@ function usageSearchCall(input: MemoryJobInput, ctx: OpContext): OpOutcome {
 
 function usageMemoryRead(input: MemoryJobInput, ctx: OpContext): OpOutcome {
   const project_id = optionalString(input, "project_id", 1024) ?? ctx.project_id;
-  if (project_id === null) throw new Error("usage.memory_read requires project_id or a runtime default project");
+  if (project_id === null) throw new MemoryContractError("invalid_field", "usage.memory_read requires project_id or a runtime default project");
   const session_id = requireString(input, "session_id", 256);
   const input_id = requireString(input, "input_id", 256);
   const memory_id = requireString(input, "memory_id", 256) as MemoryId;
   const revision = optionalInteger(input, "revision", 0, Number.MAX_SAFE_INTEGER) as Revision | undefined;
-  if (revision === undefined) throw new Error("usage.memory_read requires revision");
+  if (revision === undefined) throw new MemoryContractError("invalid_field", "usage.memory_read requires revision");
   const at = optionalString(input, "at", 64) ?? ctx.runtime.timestamp();
   const result = recordMemoryRead({
     store: ctx.runtime.store,

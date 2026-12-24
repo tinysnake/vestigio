@@ -171,8 +171,11 @@ test("usage ops reject missing required fields with a contract error", async () 
 				revision: 1,
 			} as unknown as MemoryJobInput;
 			const readMissingRevision = {
-				...readMissingProject,
+				op: "usage.memory_read",
+				session_id: "s-1",
+				input_id: "in-1",
 				project_id: PROJECT,
+				memory_id: "mem-1",
 			} as unknown as MemoryJobInput;
 			for (const input of [searchHits, searchCall, readMissingProject, readMissingRevision]) {
 				await expect(call(handler, "maintenance", input)).rejects.toThrow(MemoryContractError);
@@ -221,6 +224,27 @@ test("a read reports its usage writes as dependencies instead of writing", async
 		const recorded = await call(handler, "maintenance", control.calls[1]!.input);
 		expect(recorded.result).toMatchObject({ status: "ok", event_id: "s-1:in-1" });
 		expect(store.searchEventTotals()).toMatchObject({ calls: 1, non_empty: 1, cards: 1 });
+	});
+});
+
+test("a search that matched no memory still records the zero-card call", async () => {
+	await harness(async (store, handler) => {
+		seed(store);
+		const control = captureControl();
+		const result = await call(
+			handler,
+			"search",
+			{ op: "memory.search", query: "量子纠缠的退相干时间", session_id: "s-1", input_id: "in-11" },
+			control,
+		);
+		expect((result.result as { status: string }).status).toBe("not_found");
+		expect(control.calls.map((entry) => entry.input.op)).toEqual(["usage.search_call"]);
+		expect(result.deferred).toMatchObject([{ op: "usage.search_call", kind: "maintenance", status: "enqueued" }]);
+		expect(control.calls[0]!.input).toMatchObject({ op: "usage.search_call", tool: "search", cards: 0, card_ids: [] });
+		expect(store.searchEventTotals().calls).toBe(0);
+
+		await call(handler, "maintenance", control.calls[0]!.input);
+		expect(store.searchEventTotals()).toMatchObject({ calls: 1, non_empty: 0, cards: 0 });
 	});
 });
 
@@ -783,6 +807,23 @@ test("memory.read returns the legacy shape and defers its access write", async (
 		expect(control.calls.map((entry) => entry.input.op)).toEqual(["usage.memory_read"]);
 		expect(control.calls[0]!.input).toMatchObject({ op: "usage.memory_read", memory_id: "mem-1", revision: 1 });
 		expect(store.countUsageEvents()).toBe(0);
+	});
+});
+
+test("memory.read for a missing memory defers no usage write", async () => {
+	await harness(async (store, handler) => {
+		const control = captureControl();
+		const result = await call(
+			handler,
+			"search",
+			{ op: "memory.read", uri: "memory://vestigio/mem-missing", session_id: "s-1", input_id: "in-missing", project_id: PROJECT },
+			control,
+		);
+		expect((result.result as { status: string }).status).toBe("not_found");
+		expect(control.calls).toEqual([]);
+		expect(result.deferred).toEqual([]);
+		expect(store.countUsageEvents()).toBe(0);
+		expect(store.searchEventTotals().calls).toBe(0);
 	});
 });
 
