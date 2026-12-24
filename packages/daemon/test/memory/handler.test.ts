@@ -100,12 +100,13 @@ function captureControl(): CapturedControl {
 
 async function harness(
 	run: (store: MemoryStore, handler: ReturnType<typeof createMemoryJobHandler>) => Promise<void>,
-	options: { model?: ModelPort | null; history?: HistoryPort | null } = {},
+	options: { model?: ModelPort | null; history?: HistoryPort | null; project_id?: string | null } = {},
 ): Promise<void> {
 	const directory = await mkdtemp(join(tmpdir(), "vestigio-memory-"));
 	const path = join(directory, "memory.sqlite");
 	const store = openStore({ path });
-	const runtime = openMemoryRuntime(path, { store, model: options.model ?? null, history: options.history ?? null, project_id: PROJECT, env: {} });
+	const project_id = options.project_id === undefined ? PROJECT : options.project_id;
+	const runtime = openMemoryRuntime(path, { store, model: options.model ?? null, history: options.history ?? null, project_id, env: {} });
 	try {
 		await run(store, createMemoryJobHandler(runtime));
 	} finally {
@@ -141,6 +142,44 @@ test("the wire parser rejects an unknown operation and a malformed input", () =>
 	expect(() => parseMemoryJobInput(null)).toThrow(MemoryContractError);
 	expect(parseMemoryJobInput({ op: "memory.search", query: "x" }).op).toBe("memory.search");
 	expect(parseMemoryJobInput({ op: "request.retract", uri: "memory://vestigio/mem-1" }).op).toBe("request.retract");
+});
+
+test("usage ops reject missing required fields with a contract error", async () => {
+	await harness(
+		async (_store, handler) => {
+			const searchHits = {
+				op: "usage.search_hits",
+				session_id: "s-1",
+				input_id: "in-1",
+				hits: [{ memory_id: "mem-1" }],
+			} as unknown as MemoryJobInput;
+			const searchCall = {
+				op: "usage.search_call",
+				session_id: "s-1",
+				input_id: "in-1",
+				tool: "search",
+				query: "部署",
+				status: "not_found",
+				cards: 0,
+				card_ids: [],
+			} as unknown as MemoryJobInput;
+			const readMissingProject = {
+				op: "usage.memory_read",
+				session_id: "s-1",
+				input_id: "in-1",
+				memory_id: "mem-1",
+				revision: 1,
+			} as unknown as MemoryJobInput;
+			const readMissingRevision = {
+				...readMissingProject,
+				project_id: PROJECT,
+			} as unknown as MemoryJobInput;
+			for (const input of [searchHits, searchCall, readMissingProject, readMissingRevision]) {
+				await expect(call(handler, "maintenance", input)).rejects.toThrow(MemoryContractError);
+			}
+		},
+		{ project_id: null },
+	);
 });
 
 test("a handler refuses a job whose kind cannot carry its operation", async () => {
